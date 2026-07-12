@@ -89,6 +89,85 @@ KBLI_SHORT_NAMES = {
     'S': 'Jasa Lainnya', 'T': 'Jasa Rumah Tangga', 'U': 'Badan Internasional'
 }
 
+# ==============================================================================
+# SCHEMA HINTS -- dua versi, dipilih sesuai koleksi yang aktif untuk request
+# ==============================================================================
+# PENTING: ini menggantikan blok skema yang dulu di-hardcode langsung di
+# prompt_templates.py (coder_init/coder_next/debugger/finalizer). Kalau tidak
+# dipisah begini, query tentang Paluta akan tetap diberi tahu skema NASIONAL
+# (field 'provinsi', sektor nested-dict) padahal dokumen di koleksi Paluta
+# strukturnya sama sekali berbeda -- LLM akan menulis kode yang salah/error.
+
+_SCHEMA_HINT_NATIONAL = """# CRITICAL: Data Structure
+Each document in the collection represents one province:
+- doc['provinsi'] = 'JAWA BARAT' (string, province name in UPPERCASE)
+- doc['kode_provinsi'] = '32' (string, province code)
+- doc['total'] = 4648012 (integer, total businesses in province)
+- Sector fields use single uppercase letter codes (A through U).
+  Each sector field contains a NESTED DICT:
+    doc['C'] = {"Industri Pengolahan": 86987}
+    doc['G'] = {"Perdagangan Besar dan Eceran; Reparasi dan Perawatan Mobil dan Sepeda Motor": 1234567}
+
+# Helper to extract sector value:
+```python
+def get_sector_value(doc, sector_code):
+    val = doc.get(sector_code)
+    if isinstance(val, dict) and val:
+        return int(list(val.values())[0])
+    elif isinstance(val, (int, float)):
+        return int(val)
+    return 0
+
+def get_sector_name(doc, sector_code):
+    val = doc.get(sector_code)
+    if isinstance(val, dict) and val:
+        return list(val.keys())[0]
+    return sector_code
+```
+
+# Sector code reference (KBLI):
+A=Pertanian, B=Pertambangan, C=Industri Pengolahan, D=Listrik & Gas,
+E=Pengelolaan Air, F=Konstruksi, G=Perdagangan, H=Transportasi,
+I=Akomodasi & Makan Minum, J=Informasi & Komunikasi, K=Keuangan & Asuransi,
+L=Real Estat, M=Jasa Profesional, N=Jasa Persewaan, O=Administrasi Pemerintahan,
+P=Pendidikan, Q=Kesehatan, R=Hiburan & Rekreasi, S=Jasa Lainnya,
+T=Jasa Rumah Tangga, U=Badan Internasional"""
+
+_SCHEMA_HINT_PALUTA = """# CRITICAL: Data Structure (Kabupaten Padang Lawas Utara / "Paluta")
+This collection holds REAL, AGGREGATED SE2026 field data for ONE kabupaten
+(Padang Lawas Utara), NOT the whole of Indonesia. Each document represents
+one (kecamatan, desa) pair -- there is NO 'provinsi' field and NO nested-dict
+sector structure here; do not assume the national schema.
+
+- doc['kecamatan'] = 'PORTIBI' (string, UPPERCASE, one of 12 kecamatan)
+- doc['desa'] = 'SIDONGDONG' (string, UPPERCASE, desa/kelurahan name)
+- doc['jumlah_assignment'] = 87 (integer, jumlah rumah tangga/usaha terdata)
+- doc['kbli_<kode>'] = integer or None, e.g. doc['kbli_47711'] = 12
+  (jumlah usaha dengan kode KBLI 5-digit tsb di desa ini)
+- doc['skala_UMK'] / doc['skala_UMKM'] / doc['skala_UM'] = integer or None
+  (jumlah usaha per skala: UMK=usaha mikro kecil, UMKM=usaha mikro kecil
+  menengah, UM=usaha menengah, dst -- nama field skala bisa bervariasi,
+  cek {summaries} untuk daftar field yang benar-benar ada)
+- doc['punya_nib'] / doc['pakai_digital'] / doc['pakai_internet'] /
+  doc['bersertifikat_halal'] / doc['mitra_kdkmp'] = integer or None
+  (jumlah usaha dengan indikator tsb bernilai "Ya")
+
+ALL count fields above can be Python `None` (not just missing/0) -- this is
+INTENTIONAL small-cell suppression, see the PRIVACY RULE elsewhere in this
+prompt. When aggregating across documents (e.g. summing per kecamatan),
+SKIP `None` values (do not treat them as 0) and note in your output that some
+underlying cells were suppressed if that affects the total's completeness.
+
+There is no data below desa level (no individual household/business rows) --
+do not attempt to query or describe anything more granular than this."""
+
+
+def _get_schema_hint(config: 'DSStarConfig') -> str:
+    """Pilih blok penjelasan skema yang sesuai dengan koleksi aktif."""
+    if config.collection_name != 'initial_data':
+        return _SCHEMA_HINT_PALUTA
+    return _SCHEMA_HINT_NATIONAL
+
 _KNOWN_PROVINCES = {
     'ACEH', 'SUMATERA UTARA', 'SUMATERA BARAT', 'RIAU', 'JAMBI',
     'SUMATERA SELATAN', 'BENGKULU', 'LAMPUNG', 'KEP. BANGKA BELITUNG',
@@ -101,6 +180,25 @@ _KNOWN_PROVINCES = {
     'SULAWESI TENGGARA', 'GORONTALO', 'SULAWESI BARAT',
     'MALUKU', 'MALUKU UTARA', 'PAPUA', 'PAPUA BARAT',
 }
+
+# 12 kecamatan di Kabupaten Padang Lawas Utara (Paluta) -- diambil langsung
+# dari kolom 'Kecamatan' pada data SE2026 hasil tarikan Fasih-SM, bukan
+# ditebak, supaya konsisten persis dengan data yang benar-benar ada di
+# koleksi 'se2026_paluta_agregat'.
+_KNOWN_KECAMATAN_PALUTA = {
+    'BATANG ONANG', 'DOLOK', 'DOLOK SIGOMPULON', 'HALONGONAN',
+    'HALONGONAN TIMUR', 'HULU SIHAPAS', 'PADANG BOLAK',
+    'PADANG BOLAK JULU', 'PADANG BOLAK TENGGARA', 'PORTIBI',
+    'SIMANGAMBAT', 'UJUNG BATU',
+}
+
+# Kata kunci pemicu routing ke koleksi data lokal Paluta (bukan data
+# nasional). Cukup satu kata kunci ini muncul di query -> pakai koleksi
+# 'se2026_paluta_agregat' alih-alih 'initial_data'.
+_PALUTA_ROUTING_KEYWORDS = {
+    'paluta', 'padang lawas utara', 'palas utara', 'kecamatan',
+    'desa', 'kelurahan',
+} | {k.lower() for k in _KNOWN_KECAMATAN_PALUTA}
 
 
 # ==============================================================================
@@ -150,6 +248,14 @@ def _get_gemini_model(json_output: bool = False) -> genai.GenerativeModel:
 
     Reading from os.environ on every call (instead of caching at import time)
     ensures the value set by server.py's load_dotenv() is always used.
+
+    CATATAN: sempat dicoba migrasi ke SDK 'google-genai' (penerus resmi yang
+    tidak deprecated), tapi ternyata SDK itu tidak bisa dipakai untuk model
+    eksperimental yang dipakai di sini (mis. 'gemini-2.0-flash-exp') --
+    konsisten dengan catatan di _call_llm() di bawah soal v1beta vs v1
+    stable. Jadi kembali memakai 'google-generativeai' (meski sudah
+    berstatus deprecated dari Google) sampai model production yang stabil
+    dipakai, atau google-genai menambah dukungan model eksperimental.
     """
     api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
     if not api_key:
@@ -278,7 +384,8 @@ class DataFileAnalyzerAgent:
 
         prompt = PROMPT_TEMPLATES["analyzer"].format(
             collection_name=self.config.collection_name,
-            db_name=self.config.db_name
+            db_name=self.config.db_name,
+            schema_hint=_get_schema_hint(self.config)
         )
 
         llm_response = await _call_llm(prompt, self.config.model_name)
@@ -291,7 +398,8 @@ class DataFileAnalyzerAgent:
             debug_prompt = PROMPT_TEMPLATES["debugger"].format(
                 code=code, bug=error,
                 collection_name=self.config.collection_name,
-                db_name=self.config.db_name
+                db_name=self.config.db_name,
+                schema_hint=_get_schema_hint(self.config)
             )
             fixed_response = await _call_llm(debug_prompt, self.config.model_name)
             fixed_code = _extract_code_block(fixed_response)
@@ -315,6 +423,7 @@ class DataFileAnalyzerAgent:
     async def _fallback_description(self) -> str:
         """Direct pymongo fallback when LLM-generated code cannot execute."""
         import pymongo
+        is_paluta = self.config.collection_name != 'initial_data'
         try:
             mongo_url = os.environ.get('MONGO_URL', '')
             client = pymongo.MongoClient(mongo_url, serverSelectionTimeoutMS=10000)
@@ -323,8 +432,24 @@ class DataFileAnalyzerAgent:
 
             count = coll.count_documents({})
             sample = coll.find_one({}, {'_id': 0})
-            provinces = sorted(coll.distinct('provinsi'))
 
+            if is_paluta:
+                kecamatan_list = sorted(coll.distinct('kecamatan'))
+                desc = f"MongoDB Collection: {self.config.collection_name}\n"
+                desc += f"Total documents (kecamatan x desa pairs): {count}\n"
+                desc += f"Kecamatan ({len(kecamatan_list)}): {', '.join(kecamatan_list)}\n\n"
+                if sample:
+                    desc += f"Fields: {list(sample.keys())}\n"
+                    desc += (
+                        "NOTE: count fields (kbli_*, skala_*, punya_nib, dst.) can be "
+                        "None -- this means the real count was suppressed (n<5) for "
+                        "privacy, NOT zero.\n"
+                    )
+                    desc += f"\nSample document:\n{json.dumps(sample, indent=2, ensure_ascii=False, default=str)[:3000]}\n"
+                client.close()
+                return desc
+
+            provinces = sorted(coll.distinct('provinsi'))
             pipeline = [{"$group": {"_id": None, "grand_total": {"$sum": "$total"}}}]
             agg = list(coll.aggregate(pipeline))
             grand_total = agg[0]['grand_total'] if agg else 0
@@ -348,6 +473,13 @@ class DataFileAnalyzerAgent:
             return desc
         except Exception as e:
             logger.error(f"[Phase 1] Fallback description failed: {e}")
+            if is_paluta:
+                return (
+                    f"MongoDB collection '{self.config.collection_name}' in database "
+                    f"'{self.config.db_name}'. Contains AGGREGATED (kecamatan x desa) "
+                    f"SE2026 field data for Kabupaten Padang Lawas Utara. Count fields "
+                    f"can be None (suppressed for privacy, not zero)."
+                )
             return (
                 f"MongoDB collection '{self.config.collection_name}' in database "
                 f"'{self.config.db_name}'. Contains Sensus Ekonomi 2016 data with "
@@ -376,6 +508,42 @@ class DSStarOrchestrator:
         self.config = DSStarConfig()
         self.analyzer = DataFileAnalyzerAgent(self.config)
 
+        # --- Koleksi kedua: data SE2026 riil Kabupaten Padang Lawas Utara ---
+        # Terpisah dari 'initial_data' (nasional, lama) supaya tidak
+        # tercampur. Nama koleksi bisa dioverride lewat env var
+        # PALUTA_COLLECTION_NAME kalau suatu saat perlu berubah tanpa
+        # redeploy kode.
+        self.config_paluta = DSStarConfig()
+        self.config_paluta.collection_name = os.environ.get(
+            'PALUTA_COLLECTION_NAME', 'se2026_paluta_agregat'
+        )
+        self.analyzer_paluta = DataFileAnalyzerAgent(self.config_paluta)
+
+    # --------------------------------------------------------------------------
+    # COLLECTION ROUTING
+    # --------------------------------------------------------------------------
+
+    def _route_collection(self, query: str) -> Tuple['DSStarConfig', 'DataFileAnalyzerAgent']:
+        """
+        Pilih koleksi & analyzer yang dipakai untuk request INI SAJA.
+
+        PENTING: fungsi ini TIDAK memutasi self.config/self.analyzer.
+        DSStarOrchestrator adalah singleton yang dipakai bersama oleh semua
+        request (dibuat sekali saat startup di server.py), jadi kalau kita
+        mengubah self.config.collection_name di tengah satu request, request
+        lain yang berjalan bersamaan bisa ikut memakai koleksi yang salah
+        (race condition). Karena itu config yang aktif untuk satu panggilan
+        analyze() selalu dikembalikan sebagai nilai lokal dan diteruskan
+        secara eksplisit ke _coder/_debugger/_finalizer, bukan disimpan di
+        self.
+        """
+        q = query.lower()
+        if any(kw in q for kw in _PALUTA_ROUTING_KEYWORDS):
+            logger.info("[Routing] Query terdeteksi tentang Paluta -> "
+                        f"koleksi '{self.config_paluta.collection_name}'")
+            return self.config_paluta, self.analyzer_paluta
+        return self.config, self.analyzer
+
     # --------------------------------------------------------------------------
     # PUBLIC ENTRY POINT
     # --------------------------------------------------------------------------
@@ -393,11 +561,16 @@ class DSStarOrchestrator:
             if not self._is_data_query(query):
                 return await self._handle_conversational(query, language)
 
+            # Pilih koleksi (nasional vs Paluta) khusus untuk request ini --
+            # lihat docstring _route_collection() soal kenapa ini nilai lokal,
+            # bukan atribut self.
+            active_config, active_analyzer = self._route_collection(query)
+
             # ------------------------------------------------------------------
             # PHASE 1: Understand data structure
             # ------------------------------------------------------------------
             logger.info("=== PHASE 1: DATA ANALYSIS ===")
-            data_desc = await self.analyzer.get_data_description()
+            data_desc = await active_analyzer.get_data_description()
 
             # ------------------------------------------------------------------
             # PHASE 2: Iterative planning, coding, execution, verification
@@ -409,13 +582,13 @@ class DSStarOrchestrator:
             exec_result: str = ""
 
             # --- Initial step ---
-            first_step = await self._planner(query, data_desc, plan, exec_result)
+            first_step = await self._planner(query, data_desc, plan, exec_result, active_config)
             plan.append(first_step)
             logger.info(f"[Phase 2] Plan[1]: {first_step[:120]}")
 
             # --- Initial code + execution ---
-            current_code = await self._coder(plan, data_desc, base_code=None)
-            exec_result = await self._execute_and_debug(current_code, data_desc)
+            current_code = await self._coder(plan, data_desc, active_config, base_code=None)
+            exec_result = await self._execute_and_debug(current_code, data_desc, active_config)
             logger.info(f"[Phase 2] Initial exec result ({len(exec_result)} chars)")
 
             # --- Refinement loop (exactly as described in the DS-STAR paper) ---
@@ -452,13 +625,13 @@ class DSStarOrchestrator:
                     logger.info("[Phase 2] Adding a new step to the plan")
 
                 # Planner: propose the next step
-                next_step = await self._planner(query, data_desc, plan, exec_result)
+                next_step = await self._planner(query, data_desc, plan, exec_result, active_config)
                 plan.append(next_step)
                 logger.info(f"[Phase 2] Plan[{len(plan)}]: {next_step[:120]}")
 
                 # Coder: extend/revise code for the updated plan
-                current_code = await self._coder(plan, data_desc, base_code=current_code)
-                exec_result = await self._execute_and_debug(current_code, data_desc)
+                current_code = await self._coder(plan, data_desc, active_config, base_code=current_code)
+                exec_result = await self._execute_and_debug(current_code, data_desc, active_config)
 
             if not verified:
                 logger.warning(
@@ -470,8 +643,8 @@ class DSStarOrchestrator:
             # PHASE 3: Finalize — produce structured JSON
             # ------------------------------------------------------------------
             logger.info("=== PHASE 3: FINALIZATION ===")
-            final_code = await self._finalizer(current_code, exec_result, query, data_desc)
-            final_output = await self._execute_and_debug(final_code, data_desc)
+            final_code = await self._finalizer(current_code, exec_result, query, data_desc, active_config)
+            final_output = await self._execute_and_debug(final_code, data_desc, active_config)
             result_data = self._parse_json_result(final_output)
 
             logger.info(
@@ -526,22 +699,26 @@ class DSStarOrchestrator:
         query: str,
         data_desc: str,
         current_plan: List[str],
-        last_result: str
+        last_result: str,
+        config: 'DSStarConfig'
     ) -> str:
         """
         Mirrors plan_next_step() from the original DS-STAR.
         Uses planner_init for the very first step; planner_next for subsequent steps.
         """
+        schema_hint = _get_schema_hint(config)
         if not current_plan:
             prompt = PROMPT_TEMPLATES["planner_init"].format(
                 question=query,
-                summaries=data_desc
+                summaries=data_desc,
+                schema_hint=schema_hint
             )
         else:
             plan_str = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(current_plan))
             prompt = PROMPT_TEMPLATES["planner_next"].format(
                 question=query,
                 summaries=data_desc,
+                schema_hint=schema_hint,
                 plan=plan_str,
                 result=last_result,
                 current_step=current_plan[-1]
@@ -552,20 +729,28 @@ class DSStarOrchestrator:
         self,
         plan: List[str],
         data_desc: str,
+        config: 'DSStarConfig',
         base_code: Optional[str] = None
     ) -> str:
         """
         Mirrors generate_code() from the original DS-STAR.
         Uses coder_init for the first code; coder_next to extend existing code.
+
+        `config` diteruskan eksplisit (bukan self.config) supaya query yang
+        sedang di-routing ke koleksi Paluta tetap menghasilkan kode yang
+        query ke koleksi yang benar, walau ada request lain yang berjalan
+        bersamaan memakai koleksi nasional.
         """
         plan_str = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(plan))
+        schema_hint = _get_schema_hint(config)
 
         if not base_code:
             prompt = PROMPT_TEMPLATES["coder_init"].format(
                 summaries=data_desc,
                 plan=plan_str,
-                db_name=self.config.db_name,
-                collection_name=self.config.collection_name
+                db_name=config.db_name,
+                collection_name=config.collection_name,
+                schema_hint=schema_hint
             )
         else:
             prompt = PROMPT_TEMPLATES["coder_next"].format(
@@ -573,8 +758,9 @@ class DSStarOrchestrator:
                 base_code=base_code,
                 plan=plan_str,
                 current_plan=plan[-1],
-                db_name=self.config.db_name,
-                collection_name=self.config.collection_name
+                db_name=config.db_name,
+                collection_name=config.collection_name,
+                schema_hint=schema_hint
             )
 
         response = await _call_llm(prompt, self.config.model_name)
@@ -626,7 +812,7 @@ class DSStarOrchestrator:
         )
         return (await _call_llm(prompt, self.config.model_name)).strip()
 
-    async def _debugger(self, code: str, error: str) -> str:
+    async def _debugger(self, code: str, error: str, config: 'DSStarConfig') -> str:
         """
         Mirrors _debug_code() from the original DS-STAR.
         Given broken code and its error traceback, returns corrected code.
@@ -634,8 +820,9 @@ class DSStarOrchestrator:
         prompt = PROMPT_TEMPLATES["debugger"].format(
             code=code,
             bug=error,
-            collection_name=self.config.collection_name,
-            db_name=self.config.db_name
+            collection_name=config.collection_name,
+            db_name=config.db_name,
+            schema_hint=_get_schema_hint(config)
         )
         response = await _call_llm(prompt, self.config.model_name)
         return _extract_code_block(response)
@@ -645,30 +832,65 @@ class DSStarOrchestrator:
         code: str,
         result: str,
         query: str,
-        data_desc: str
+        data_desc: str,
+        config: 'DSStarConfig'
     ) -> str:
         """
         Mirrors finalize_solution() from the original DS-STAR.
         Produces code that prints a single structured JSON object to stdout.
         """
-        guidelines = (
-            "Print ONLY a single JSON object to stdout (no other text). "
-            "Required keys: answer, analysis_type, total, top_items, data, "
-            "province_focus, sector_focus. See the detailed schema in the prompt."
-        )
+        is_paluta = config.collection_name != 'initial_data'
+
+        if is_paluta:
+            entity_guidance = (
+                "Print ONLY a single JSON object to stdout (no other text). "
+                "Required keys: answer, analysis_type, total, top_items, data, "
+                "province_focus, sector_focus, entity_type, entity_label, data_source_label. "
+                "Because this data is about KECAMATAN/DESA in Kabupaten Padang Lawas Utara "
+                "(NOT national provinces), you MUST set: "
+                "\"entity_type\": \"kecamatan\", \"entity_label\": \"Kecamatan\", "
+                "\"data_source_label\": \"SE2026 Kabupaten Padang Lawas Utara (agregat kecamatan/desa)\". "
+                "IMPORTANT for backward compatibility: every dict inside 'top_items' (and any other "
+                "list of ranked items) MUST still include a key literally named 'provinsi' whose "
+                "value is the KECAMATAN name (yes, reuse the key name 'provinsi' even though the "
+                "value is a kecamatan) -- existing chart-rendering code reads that exact key. "
+                "You may ALSO add a 'kecamatan' key with the same value if useful. "
+                "Any indicator value that is None/null means it was suppressed for privacy "
+                "(small-cell suppression, n<5) -- report that honestly, never invent a number for it. "
+                "\n\nOPTIONAL extra keys, include ONLY when relevant to the question: "
+                "(a) If the question is about an ADOPTION RATE / PERCENTAGE indicator (NIB "
+                "ownership, digital tech adoption, internet usage, halal certification, KDKMP "
+                "partnership), add \"indicator_rates\": a list of "
+                "{\"indicator\": \"<nama indikator dlm Bahasa Indonesia>\", \"percentage\": <0-100 "
+                "float, rounded 1 decimal>, \"count\": <int>, \"total\": <int>, "
+                "\"suppressed\": <true if underlying count was null>}. "
+                "(b) If the question is about business SCALE distribution (skala usaha/UMK/UMKM), "
+                "add \"skala_usaha_breakdown\": a list of {\"kecamatan\": <name>, "
+                "\"<nama_skala_1>\": <int>, \"<nama_skala_2>\": <int>, ...} one dict per kecamatan."
+            )
+        else:
+            entity_guidance = (
+                "Print ONLY a single JSON object to stdout (no other text). "
+                "Required keys: answer, analysis_type, total, top_items, data, "
+                "province_focus, sector_focus, entity_type, entity_label, data_source_label. "
+                "Set: \"entity_type\": \"provinsi\", \"entity_label\": \"Provinsi\", "
+                "\"data_source_label\": \"Sensus Ekonomi 2016 (data nasional per provinsi)\"."
+            )
+        guidelines = entity_guidance
         prompt = PROMPT_TEMPLATES["finalizer"].format(
             summaries=data_desc,
             code=code,
             result=result,
             question=query,
             guidelines=guidelines,
-            db_name=self.config.db_name,
-            collection_name=self.config.collection_name
+            db_name=config.db_name,
+            collection_name=config.collection_name,
+            schema_hint=_get_schema_hint(config)
         )
         response = await _call_llm(prompt, self.config.model_name)
         return _extract_code_block(response)
 
-    async def _execute_and_debug(self, code: str, data_desc: str) -> str:
+    async def _execute_and_debug(self, code: str, data_desc: str, config: 'DSStarConfig') -> str:
         """
         Mirrors _execute_and_debug_code() from the original DS-STAR.
         Executes code; on failure, calls the Debugger up to max_debug_attempts times.
@@ -679,7 +901,7 @@ class DSStarOrchestrator:
         attempts = 0
         while error and attempts < self.config.max_debug_attempts:
             logger.warning(f"[Debug] Attempt {attempts + 1}: {error[:150]}")
-            code = await self._debugger(code, error)
+            code = await self._debugger(code, error, config)
             exec_result, error = _execute_code(code, timeout=self.config.execution_timeout)
             attempts += 1
 
@@ -740,9 +962,18 @@ class DSStarOrchestrator:
             if not top_items:
                 return []
 
-            # Determine whether top_items represent provinces or sectors
+            # Determine whether top_items represent provinces/kecamatan
+            # (rendered as a region-style chart) or sectors.
+            # NOTE: kecamatan Paluta sengaja digabung ke jalur yang sama
+            # dengan provinsi karena visualization_agent.py membaca key
+            # 'provinsi' di dalam tiap item -- lihat catatan di README
+            # integrasi soal batasan ini (judul chart bisa tertulis
+            # "Distribusi ... di <kecamatan>" memakai kata "Provinsi" dari
+            # template lama; belum sempat dirapikan labelnya di
+            # visualization_agent.py, tapi angkanya tetap benar).
             is_province = any(
                 item.get('name', '').upper() in _KNOWN_PROVINCES
+                or item.get('name', '').upper() in _KNOWN_KECAMATAN_PALUTA
                 for item in top_items[:3]
             )
 
@@ -1062,6 +1293,7 @@ class DSStarOrchestrator:
             'sensus', 'ekonomi',
             'jawa', 'sumatera', 'kalimantan', 'sulawesi', 'papua',
             'bali', 'jakarta', 'sumut', 'jabar', 'jatim', 'jateng',
+            'kecamatan', 'desa', 'kelurahan', 'paluta', 'padang lawas utara',
         ]
 
         conversational_only = [

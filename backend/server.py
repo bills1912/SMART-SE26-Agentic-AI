@@ -121,7 +121,8 @@ async def get_current_user_from_request(request: Request) -> Optional[dict]:
             return {
                 "user_id": user.user_id, 
                 "email": user.email, 
-                "name": user.name
+                "name": user.name,
+                "role": getattr(user, 'role', 'user'),
             }
         
         logger.warning("[Auth Debug] authenticate_user returned None")
@@ -140,6 +141,22 @@ async def get_current_user_optional(request: Request) -> Optional[dict]:
     Dependency for endpoints that work with or without authentication
     """
     return await get_current_user_from_request(request)
+
+
+async def require_admin(request: Request) -> dict:
+    """
+    Dependency untuk endpoint /api/admin/*. Menggantikan pengecekan manual
+    "harus login" dengan pengecekan role sungguhan. Cara menjadikan user
+    admin: tambahkan emailnya ke env var ADMIN_EMAILS di Railway, lalu minta
+    user tsb login ulang (role dievaluasi ulang tiap login, lihat
+    auth_service.py::_determine_role).
+    """
+    current_user = await get_current_user_from_request(request)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Login diperlukan")
+    if current_user.get('role') != 'admin':
+        raise HTTPException(status_code=403, detail="Khusus admin")
+    return current_user
 
 
 async def get_current_user_required(request: Request) -> dict:
@@ -227,6 +244,115 @@ async def health_check():
             status_code=503,
             content={"status": "unhealthy", "error": str(e)}
         )
+
+
+# ============================================
+# ADMIN: DATA CONTEXT (NASIONAL + PALUTA)
+# ============================================
+# Dipakai setelah upload_to_mongodb.py mengisi koleksi baru, supaya cache
+# deskripsi data (Phase 1 DS-STAR, TTL 1 jam) langsung diperbarui tanpa
+# perlu restart service / menunggu TTL habis sendiri.
+#
+# CATATAN KEAMANAN: endpoint ini baru mensyaratkan "sudah login" (belum ada
+# sistem role admin terpisah di auth_models.py saat ini). Kalau jumlah user
+# terdaftar sudah banyak, sebaiknya tambah pengecekan role admin di sini
+# sebelum dipakai di production secara luas.
+
+@api_router.get("/admin/data-context")
+async def get_data_context(admin_user: dict = Depends(require_admin)):
+    if not ai_analyzer:
+        raise HTTPException(status_code=503, detail="AI analyzer belum siap")
+    return await ai_analyzer.get_data_context()
+
+
+@api_router.post("/admin/refresh-data-context")
+async def refresh_data_context(admin_user: dict = Depends(require_admin)):
+    if not ai_analyzer:
+        raise HTTPException(status_code=503, detail="AI analyzer belum siap")
+    success = await ai_analyzer.refresh_data_context()
+    if not success:
+        raise HTTPException(status_code=500, detail="Gagal me-refresh data context")
+    return {"message": "Cache deskripsi data (nasional + Paluta) berhasil di-refresh"}
+
+
+# ============================================
+# PALUTA: DATA AGREGAT LANGSUNG (BUKAN LEWAT CHAT)
+# ============================================
+# Endpoint sederhana untuk layar "Paluta Analytics" di mobile app -- baca
+# langsung dari koleksi 'se2026_paluta_agregat', TANPA melalui pipeline
+# DS-STAR/LLM. Dipakai untuk peta & chart yang perlu tampil cepat tanpa
+# menunggu round-trip LLM setiap kali dibuka.
+#
+# Koleksi ini HANYA berisi agregat kecamatan x desa (lihat
+# anonymize_se2026.py) -- tidak ada risiko privasi tambahan dengan
+# mengeksposnya lewat REST biasa.
+
+PALUTA_COLLECTION_NAME = os.environ.get('PALUTA_COLLECTION_NAME', 'se2026_paluta_agregat')
+
+
+@api_router.get("/paluta/kecamatan-summary")
+async def get_paluta_kecamatan_summary(request: Request):
+    """
+    Rollup per kecamatan (jumlah seluruh desa di dalamnya digabung), dipakai
+    untuk peta ringkasan kabupaten. Nilai indikator yang di-suppress (null di
+    salah satu desa) dijumlahkan dari desa yang TIDAK di-suppress saja --
+    field '<indikator>_partial' menandai kalau ada desa yang datanya
+    disembunyikan sehingga total bukan angka lengkap.
+    """
+    current_user = await get_current_user_from_request(request)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Login diperlukan")
+
+    collection = policy_db.db[PALUTA_COLLECTION_NAME]
+    docs = await collection.find({}, {'_id': 0}).to_list(length=None)
+
+    if not docs:
+        return {"kecamatan": [], "total_kecamatan": 0}
+
+    indicator_keys = set()
+    for d in docs:
+        for k in d.keys():
+            if k not in ('kecamatan', 'desa', 'jumlah_assignment'):
+                indicator_keys.add(k)
+
+    rollup: dict = {}
+    for d in docs:
+        kec = d.get('kecamatan', 'UNKNOWN')
+        if kec not in rollup:
+            rollup[kec] = {'kecamatan': kec, 'jumlah_desa': 0, 'jumlah_assignment': 0}
+            for k in indicator_keys:
+                rollup[kec][k] = 0
+                rollup[kec][f'{k}_partial'] = False
+
+        rollup[kec]['jumlah_desa'] += 1
+        rollup[kec]['jumlah_assignment'] += d.get('jumlah_assignment') or 0
+
+        for k in indicator_keys:
+            val = d.get(k)
+            if val is None:
+                rollup[kec][f'{k}_partial'] = True
+            else:
+                rollup[kec][k] += val
+
+    return {
+        "kecamatan": sorted(rollup.values(), key=lambda x: x['kecamatan']),
+        "total_kecamatan": len(rollup),
+        "indicators": sorted(indicator_keys),
+    }
+
+
+@api_router.get("/paluta/desa-detail")
+async def get_paluta_desa_detail(request: Request, kecamatan: str):
+    """Detail per desa untuk satu kecamatan tertentu (dipakai saat marker peta di-tap)."""
+    current_user = await get_current_user_from_request(request)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Login diperlukan")
+
+    collection = policy_db.db[PALUTA_COLLECTION_NAME]
+    docs = await collection.find(
+        {'kecamatan': kecamatan.upper()}, {'_id': 0}
+    ).to_list(length=None)
+    return {"kecamatan": kecamatan.upper(), "desa": docs, "total_desa": len(docs)}
 
 
 # ============================================

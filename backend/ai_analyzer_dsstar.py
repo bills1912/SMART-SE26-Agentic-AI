@@ -62,6 +62,10 @@ class PolicyAIAnalyzer:
 
         # Gemini is initialised here for any direct fallback usage,
         # but the primary model calls are managed inside dsstar_agents.py.
+        # CATATAN: SDK 'google-genai' (pengganti resmi) sempat dicoba tapi
+        # tidak mendukung model eksperimental yang dipakai app ini -- lihat
+        # catatan lengkap di dsstar_agents.py::_get_gemini_model(). Jadi
+        # tetap memakai 'google-generativeai' untuk saat ini.
         api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
         if api_key:
             genai.configure(api_key=api_key)
@@ -129,16 +133,25 @@ class PolicyAIAnalyzer:
     async def get_data_context(self) -> Dict[str, Any]:
         """
         Debug endpoint: returns the current cached data description
-        and DS-STAR configuration.
+        and DS-STAR configuration -- untuk KEDUA koleksi (nasional & Paluta).
         """
         try:
-            desc = await self.dsstar.analyzer.get_data_description()
+            desc_national = await self.dsstar.analyzer.get_data_description()
+            desc_paluta = await self.dsstar.analyzer_paluta.get_data_description()
             cfg = self.dsstar.config
+            cfg_paluta = self.dsstar.config_paluta
             return {
-                'description_length': len(desc),
-                'description_preview': desc[:500],
-                'config': {
+                'national': {
                     'collection': cfg.collection_name,
+                    'description_length': len(desc_national),
+                    'description_preview': desc_national[:500],
+                },
+                'paluta': {
+                    'collection': cfg_paluta.collection_name,
+                    'description_length': len(desc_paluta),
+                    'description_preview': desc_paluta[:500],
+                },
+                'config': {
                     'db': cfg.db_name,
                     'model': cfg.model_name,
                     'max_rounds': cfg.max_refinement_rounds,
@@ -151,12 +164,15 @@ class PolicyAIAnalyzer:
 
     async def refresh_data_context(self) -> bool:
         """
-        Force-refresh the Phase 1 cached data description.
-        Useful after schema or data changes in MongoDB.
+        Force-refresh the Phase 1 cached data description for BOTH
+        collections (nasional & Paluta). Panggil ini setelah upload data
+        baru ke 'se2026_paluta_agregat' supaya cache lama tidak dipakai
+        sampai TTL 1 jam habis sendiri.
         """
         try:
             await self.dsstar.analyzer.get_data_description(force_refresh=True)
-            logger.info("[PolicyAIAnalyzer] Data context cache refreshed")
+            await self.dsstar.analyzer_paluta.get_data_description(force_refresh=True)
+            logger.info("[PolicyAIAnalyzer] Data context cache refreshed (national + paluta)")
             return True
         except Exception as e:
             logger.error(f"[PolicyAIAnalyzer] Cache refresh failed: {e}")

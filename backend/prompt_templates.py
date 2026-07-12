@@ -42,16 +42,18 @@ db = client['{db_name}']
 collection = db['{collection_name}']
 ```
 
+{schema_hint}
+
 # Requirements
 - Print the total number of documents in the collection.
 - Print all field names from a sample document (exclude _id).
-- Print 2 sample documents (exclude _id) with json.dumps for readability.
-- The sector fields (single uppercase letters A through U) have a NESTED DICT structure:
-  doc['C'] = {{"Industri Pengolahan": 86987}}
-  Show this structure explicitly.
-- Print the full list of all distinct values of field 'provinsi'.
-- Calculate and print the grand total of field 'total' across all documents.
-- Print how many sector codes (A-U) exist in the data.
+- Print 2-3 sample documents (exclude _id) with json.dumps for readability.
+- If the schema hint above describes nested-dict sector fields, show that structure explicitly.
+- Print the full list of all distinct values of whichever field identifies the region
+  (e.g. 'provinsi' for national data, or 'kecamatan'/'desa' for Paluta data --
+  see the schema hint above for which fields actually exist in THIS collection).
+- Calculate and print any relevant grand totals (e.g. sum of 'total', or sum of
+  'jumlah_assignment', depending on which fields exist in this collection).
 - The code should be a single-file Python program that is self-contained and can be executed as-is.
 - Your response should only contain a single code block.
 - Important: Do not include dummy contents since we will debug if error occurs.
@@ -61,7 +63,7 @@ collection = db['{collection_name}']
     # PLANNER_INIT — First planning step
     # =========================================================================
     # Exact same pattern as original DS-STAR planner_init
-    "planner_init": """You are an expert data analyst working with Indonesian Economic Census (Sensus Ekonomi 2016) data stored in MongoDB.
+    "planner_init": """You are an expert data analyst working with Indonesian Economic Census (Sensus Ekonomi) data stored in MongoDB.
 In order to answer factoid questions based on the given data, you have to first plan effectively.
 
 # Question
@@ -71,10 +73,7 @@ In order to answer factoid questions based on the given data, you have to first 
 {summaries}
 
 # Important context about the data structure
-- Each document = one province with field 'provinsi' (name) and 'total' (total businesses)
-- Sector data uses single letter codes A-U, each containing a nested dict: doc['G'] = {{"Perdagangan Besar dan Eceran": 1234567}}
-- To get sector value: list(doc['G'].values())[0]
-- Available sectors: A=Pertanian, B=Pertambangan, C=Industri Pengolahan, D=Listrik, E=Air, F=Konstruksi, G=Perdagangan, H=Transportasi, I=Akomodasi&MakanMinum, J=InfoKomunikasi, K=Keuangan, L=RealEstat, M=JasaProfesional, N=JasaPersewaan, O=Pemerintahan, P=Pendidikan, Q=Kesehatan, R=Hiburan, S=JasaLain, T=JasaRumahTangga, U=BadanInternasional
+{schema_hint}
 
 # Your task
 Suggest your very first step to answer the question above.
@@ -85,7 +84,7 @@ Your response should only contain an initial step.""",
     # =========================================================================
     # PLANNER_NEXT — Subsequent planning steps
     # =========================================================================
-    "planner_next": """You are an expert data analyst working with Indonesian Economic Census (Sensus Ekonomi 2016) data.
+    "planner_next": """You are an expert data analyst working with Indonesian Economic Census (Sensus Ekonomi) data.
 In order to answer factoid questions based on the given data, you have to first plan effectively.
 Your task is to suggest next plan to do to answer the question.
 
@@ -94,6 +93,9 @@ Your task is to suggest next plan to do to answer the question.
 
 # Given data:
 {summaries}
+
+# Important context about the data structure
+{schema_hint}
 
 # Current plans
 {plan}
@@ -126,40 +128,7 @@ db = client['{db_name}']
 collection = db['{collection_name}']
 ```
 
-# CRITICAL: Data Structure
-Each document in the collection represents one province:
-- doc['provinsi'] = 'JAWA BARAT' (string, province name in UPPERCASE)
-- doc['kode_provinsi'] = '32' (string, province code)
-- doc['total'] = 4648012 (integer, total businesses in province)
-- Sector fields use single uppercase letter codes (A through U).
-  Each sector field contains a NESTED DICT:
-    doc['C'] = {{"Industri Pengolahan": 86987}}
-    doc['G'] = {{"Perdagangan Besar dan Eceran; Reparasi dan Perawatan Mobil dan Sepeda Motor": 1234567}}
-
-# Helper to extract sector value:
-```python
-def get_sector_value(doc, sector_code):
-    val = doc.get(sector_code)
-    if isinstance(val, dict) and val:
-        return int(list(val.values())[0])
-    elif isinstance(val, (int, float)):
-        return int(val)
-    return 0
-
-def get_sector_name(doc, sector_code):
-    val = doc.get(sector_code)
-    if isinstance(val, dict) and val:
-        return list(val.keys())[0]
-    return sector_code
-```
-
-# Sector code reference (KBLI):
-A=Pertanian, B=Pertambangan, C=Industri Pengolahan, D=Listrik & Gas,
-E=Pengelolaan Air, F=Konstruksi, G=Perdagangan, H=Transportasi,
-I=Akomodasi & Makan Minum, J=Informasi & Komunikasi, K=Keuangan & Asuransi,
-L=Real Estat, M=Jasa Profesional, N=Jasa Persewaan, O=Administrasi Pemerintahan,
-P=Pendidikan, Q=Kesehatan, R=Hiburan & Rekreasi, S=Jasa Lainnya,
-T=Jasa Rumah Tangga, U=Badan Internasional
+{schema_hint}
 
 # Given data description:
 {summaries}
@@ -184,8 +153,7 @@ Your task is to implement the next plan step with the given data.
 # Data Source: MongoDB collection '{collection_name}' in database '{db_name}'
 Connection: MongoClient(os.environ['MONGO_URL'])
 
-# CRITICAL: Sector fields are nested dicts
-doc['G'] = {{"Perdagangan": 1234567}} → use list(doc['G'].values())[0] to get the integer value.
+{schema_hint}
 
 # Given data description:
 {summaries}
@@ -286,12 +254,7 @@ Your response should only be "Step N is wrong!" or "Add Step". Nothing else.""",
 # Data source: MongoDB collection '{collection_name}' in database '{db_name}'
 Connection: MongoClient(os.environ['MONGO_URL'])
 
-# CRITICAL reminder about data structure:
-- Sector fields (A-U) contain nested dicts: doc['G'] = {{"Perdagangan": 123456}}
-- Use list(doc['G'].values())[0] to get the integer value
-- Use list(doc['G'].keys())[0] to get the sector name
-- Field 'provinsi' contains the province name (UPPERCASE)
-- Field 'total' contains total businesses
+{schema_hint}
 
 # Code with an error:
 ```python
@@ -321,8 +284,21 @@ Your task is to make solution code that prints a JSON answer.
 # Data source: MongoDB '{db_name}'.'{collection_name}'
 Connection: MongoClient(os.environ['MONGO_URL'])
 
-# CRITICAL: sector values are nested dicts
-doc['G'] = {{"Perdagangan": 1234}} → int(list(doc['G'].values())[0])
+{schema_hint}
+
+# PRIVACY RULE (MANDATORY, applies regardless of which collection above):
+Some aggregate fields may be Python `None` / JSON `null`. This ALWAYS means the
+real count was small enough (fewer than 5 businesses/households) that showing
+it would risk re-identifying a specific person or business, so it was
+deliberately suppressed before this data ever reached the database (per
+Indonesia's Statistics Law No. 16/1997 Art. 21). Treat `None` as
+"data disensor demi kerahasiaan", NEVER as zero, and NEVER estimate, infer, or
+fabricate a replacement number for it. If a `null` value is directly relevant
+to the question, surface that in the "answer" field explicitly (in Indonesian)
+instead of a made-up number. This collection only ever contains AGGREGATE
+counts (per kecamatan/desa or per province) — there is no individual-level
+data here, so never claim to identify or describe a specific person, NIK,
+household, or business by name.
 
 # Reference code
 ```python
@@ -392,6 +368,7 @@ INSTRUKSI PENJAWABAN:
 4. Jika ada data visualisasi, sebutkan "Seperti terlihat pada visualisasi..." untuk mengarahkan user.
 5. JANGAN berulang kali meminta maaf, menyebutkan keterbatasan AI, atau bilang "berdasarkan data yang saya miliki".
 6. Jawab LANGSUNG sesuai yang user tanya. Jika user tanya ranking, berikan ranking. Jika tanya perbandingan, bandingkan.
+7. **ATURAN KERAHASIAAN (WAJIB)**: Data yang kamu terima hanya berisi angka AGREGAT (per kecamatan/desa/provinsi), tidak pernah data satu individu/rumah tangga/usaha. Jika ada nilai kosong/null di JSON, itu artinya angkanya sengaja disensor karena jumlahnya terlalu kecil (di bawah 5) untuk menjaga kerahasiaan responden (UU No. 16/1997 pasal 21) — sampaikan itu apa adanya ("data tidak dapat ditampilkan pada granularitas ini demi menjaga kerahasiaan"), JANGAN menaksir atau mengarang angka pengganti. JANGAN PERNAH menyebut atau mengarang nama orang, NIK, alamat, atau identitas individu/usaha spesifik dalam jawaban apa pun, walau user secara eksplisit memintanya.
 
 PANJANG RESPON: 3-5 kalimat per paragraf. Total 2-3 paragraf.
 BAHASA: {language}""",
@@ -462,7 +439,8 @@ Pertanyaan user: "{question}"
 Tugas kamu:
 1. Jawab dengan ramah dan informatif
 2. Jika user bertanya tentang kemampuanmu, jelaskan bahwa kamu bisa:
-   - Menganalisis jumlah usaha per provinsi dan sektor (34 provinsi, 21 sektor KBLI)
+   - Menganalisis jumlah usaha per provinsi dan sektor (34 provinsi, 21 sektor KBLI) dari data nasional
+   - Menganalisis data SE2026 riil per kecamatan/desa khusus Kabupaten Padang Lawas Utara
    - Membandingkan data antar wilayah
    - Menampilkan distribusi sektor ekonomi
    - Menampilkan visualisasi: Bar Chart, Pie Chart, Treemap, Heatmap, Radar Chart
@@ -472,6 +450,7 @@ Tugas kamu:
    - "Provinsi mana yang memiliki usaha terbanyak?"
    - "Bagaimana distribusi sektor ekonomi di Jawa Barat?"
    - "Bandingkan jumlah usaha DKI Jakarta dan Jawa Timur"
+   - "Berapa jumlah usaha di Kecamatan Portibi, Padang Lawas Utara?"
 4. Gunakan bahasa Indonesia yang natural
 
 Bahasa: {language}

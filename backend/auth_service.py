@@ -6,9 +6,16 @@ from typing import Optional, Dict, Any
 from fastapi import HTTPException, Request, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from auth_models import User, UserSession, LoginRequest, RegisterRequest
+from passlib.context import CryptContext
 import logging
 
 logger = logging.getLogger(__name__)
+
+# bcrypt: satu-satunya algoritma yang dipakai untuk password BARU. SHA-256
+# polos (lihat _is_legacy_sha256_hash di bawah) hanya dikenali untuk
+# memverifikasi akun LAMA yang hash-nya belum sempat dimigrasi -- SHA-256
+# tidak pernah dipakai lagi untuk membuat hash baru.
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 class AuthService:
     def __init__(self, db: AsyncIOMotorDatabase):
@@ -84,12 +91,41 @@ class AuthService:
         return f"session_{uuid.uuid4().hex}"
 
     def hash_password(self, password: str) -> str:
-        """Hash password using SHA256"""
-        return hashlib.sha256(password.encode()).hexdigest()
+        """Hash password using bcrypt (via passlib). Never use this to verify
+        an existing hash -- use verify_password(), which also understands
+        the legacy SHA-256 format for accounts not yet migrated."""
+        return pwd_context.hash(password)
+
+    @staticmethod
+    def _is_legacy_sha256_hash(stored_hash: str) -> bool:
+        """
+        SHA-256 hexdigest is always exactly 64 lowercase hex characters.
+        bcrypt hashes always start with '$2b$' (or '$2a$'/'$2y$') and are a
+        different length, so this check is unambiguous between the two.
+        """
+        return (
+            len(stored_hash) == 64
+            and all(c in '0123456789abcdef' for c in stored_hash.lower())
+        )
 
     def verify_password(self, password: str, hashed_password: str) -> bool:
-        """Verify password against hash"""
-        return self.hash_password(password) == hashed_password
+        """
+        Verify password against a stored hash. Understands two formats:
+          - bcrypt (current) -- normal path
+          - legacy SHA-256 (accounts created before this fix) -- verified
+            using the old algorithm so existing users are not locked out.
+            Actual migration to bcrypt happens in login_user() on success.
+        """
+        if not hashed_password:
+            return False
+        if self._is_legacy_sha256_hash(hashed_password):
+            return hashlib.sha256(password.encode()).hexdigest() == hashed_password
+        try:
+            return pwd_context.verify(password, hashed_password)
+        except Exception:
+            # Nilai hash rusak/format tak dikenal -> anggap gagal, jangan crash
+            logger.warning("verify_password: hash format tidak dikenali")
+            return False
 
     async def get_session_token_from_request(self, request: Request) -> Optional[str]:
         """Extract session token from cookies or Authorization header"""
@@ -208,6 +244,20 @@ class AuthService:
         
         return user
 
+    @staticmethod
+    def _determine_role(email: str) -> str:
+        """
+        'admin' HANYA kalau email ada di env var ADMIN_EMAILS (dipisah
+        koma, case-insensitive). Default selalu 'user'. Ini satu-satunya
+        cara mendapatkan role admin -- tidak ada endpoint publik yang bisa
+        mengubah role, jadi aman dari privilege escalation lewat /register.
+
+        Contoh set di Railway: ADMIN_EMAILS="bill@bps.go.id,admin@bps.go.id"
+        """
+        admin_emails = os.environ.get('ADMIN_EMAILS', '')
+        allowed = {e.strip().lower() for e in admin_emails.split(',') if e.strip()}
+        return 'admin' if email.lower() in allowed else 'user'
+
     async def create_or_update_user_from_google(self, google_data: Dict[str, Any]) -> User:
         """
         Create or update user from Google OAuth data
@@ -226,11 +276,14 @@ class AuthService:
         )
         
         if existing_user:
-            # Update user data
+            # Update user data (role ikut dievaluasi ulang tiap login -- kalau
+            # emailnya baru ditambahkan/dihapus dari ADMIN_EMAILS, statusnya
+            # akan menyesuaikan otomatis di login berikutnya)
             update_data = {
                 "name": google_data.get("name", existing_user.get("name")),
                 "picture": google_data.get("picture"),
                 "google_id": google_data.get("google_id"),
+                "role": self._determine_role(email),
                 "last_login": now
             }
             
@@ -253,6 +306,7 @@ class AuthService:
                 "picture": google_data.get("picture"),
                 "google_id": google_data.get("google_id"),
                 "auth_provider": "google",
+                "role": self._determine_role(email),
                 "created_at": now,
                 "last_login": now
             }
@@ -322,6 +376,7 @@ class AuthService:
             "password": hashed_password,
             "picture": None,
             "auth_provider": "email",
+            "role": self._determine_role(register_data.email),
             "created_at": now,
             "last_login": now
         }
@@ -351,12 +406,28 @@ class AuthService:
         # Verify password
         if not self.verify_password(login_data.password, user_doc.get("password", "")):
             return None
-        
-        # Update last login
+
+        # Migrasi diam-diam: kalau hash yang tersimpan masih format SHA-256
+        # lama, upgrade ke bcrypt sekarang -- satu-satunya momen kita punya
+        # akses ke password plaintext-nya. User tidak merasakan apa pun,
+        # tidak perlu ganti password.
+        if self._is_legacy_sha256_hash(user_doc.get("password", "")):
+            new_hash = self.hash_password(login_data.password)
+            await self.db.users.update_one(
+                {"email": login_data.email},
+                {"$set": {"password": new_hash}}
+            )
+            logger.info(f"Migrated legacy SHA-256 password hash to bcrypt for {login_data.email}")
+
+        # Update last login + evaluasi ulang role (konsisten dgn perilaku
+        # create_or_update_user_from_google -- kalau ADMIN_EMAILS berubah,
+        # status admin ikut menyesuaikan di login berikutnya)
+        new_role = self._determine_role(login_data.email)
         await self.db.users.update_one(
             {"email": login_data.email},
-            {"$set": {"last_login": datetime.now(timezone.utc)}}
+            {"$set": {"last_login": datetime.now(timezone.utc), "role": new_role}}
         )
+        user_doc["role"] = new_role
         
         # Return user without password
         user_data = {k: v for k, v in user_doc.items() if k != "password"}
