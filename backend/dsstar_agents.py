@@ -841,21 +841,32 @@ class DSStarOrchestrator:
         """
         is_paluta = config.collection_name != 'initial_data'
 
+        # PENTING: kalimat "Required keys" di bawah SENGAJA dibuat identik
+        # dengan versi asli sebelum fitur Paluta ditambahkan -- ini skema inti
+        # yang sudah terbukti jalan. entity_type/entity_label/data_source_label
+        # SENGAJA dijadikan permintaan terpisah & best-effort (bukan
+        # "required"), supaya LLM tidak tergoda mengubah skema top_items
+        # (name/value/percentage) demi memenuhi field tambahan ini -- itu
+        # persis penyebab bug "Data tidak tersedia" yang sempat terjadi.
+        base_schema = (
+            "Print ONLY a single JSON object to stdout (no other text). "
+            "Required keys: answer, analysis_type, total, top_items, data, "
+            "province_focus, sector_focus. Follow the top_items schema EXACTLY "
+            "as shown above ({\"name\": ..., \"value\": ..., \"percentage\": ...}) -- "
+            "do not rename, add, or remove keys inside top_items."
+        )
+
         if is_paluta:
             entity_guidance = (
-                "Print ONLY a single JSON object to stdout (no other text). "
-                "Required keys: answer, analysis_type, total, top_items, data, "
-                "province_focus, sector_focus, entity_type, entity_label, data_source_label. "
+                base_schema + "\n\n"
                 "Because this data is about KECAMATAN/DESA in Kabupaten Padang Lawas Utara "
-                "(NOT national provinces), you MUST set: "
+                "(NOT national provinces), put the KECAMATAN name in each item's 'name' field "
+                "(same field you'd use for a province name). "
+                "\n\nAdditionally, if you can do it WITHOUT changing anything above, also add "
+                "these top-level keys (best-effort, skip if unsure): "
                 "\"entity_type\": \"kecamatan\", \"entity_label\": \"Kecamatan\", "
                 "\"data_source_label\": \"SE2026 Kabupaten Padang Lawas Utara (agregat kecamatan/desa)\". "
-                "IMPORTANT for backward compatibility: every dict inside 'top_items' (and any other "
-                "list of ranked items) MUST still include a key literally named 'provinsi' whose "
-                "value is the KECAMATAN name (yes, reuse the key name 'provinsi' even though the "
-                "value is a kecamatan) -- existing chart-rendering code reads that exact key. "
-                "You may ALSO add a 'kecamatan' key with the same value if useful. "
-                "Any indicator value that is None/null means it was suppressed for privacy "
+                "\n\nAny indicator value that is None/null means it was suppressed for privacy "
                 "(small-cell suppression, n<5) -- report that honestly, never invent a number for it. "
                 "\n\nOPTIONAL extra keys, include ONLY when relevant to the question: "
                 "(a) If the question is about an ADOPTION RATE / PERCENTAGE indicator (NIB "
@@ -870,10 +881,10 @@ class DSStarOrchestrator:
             )
         else:
             entity_guidance = (
-                "Print ONLY a single JSON object to stdout (no other text). "
-                "Required keys: answer, analysis_type, total, top_items, data, "
-                "province_focus, sector_focus, entity_type, entity_label, data_source_label. "
-                "Set: \"entity_type\": \"provinsi\", \"entity_label\": \"Provinsi\", "
+                base_schema + "\n\n"
+                "Additionally, if you can do it WITHOUT changing anything above, also add "
+                "these top-level keys (best-effort, skip if unsure): "
+                "\"entity_type\": \"provinsi\", \"entity_label\": \"Provinsi\", "
                 "\"data_source_label\": \"Sensus Ekonomi 2016 (data nasional per provinsi)\"."
             )
         guidelines = entity_guidance
@@ -959,6 +970,14 @@ class DSStarOrchestrator:
             analysis = {'total_usaha': result_data.get('total', 0)}
             aggregated = {'type': analysis_type}
 
+            # Teruskan label dinamis (kecamatan vs provinsi) dari hasil
+            # finalizer, KALAU ada -- kalau LLM tidak menyertakannya (field
+            # ini best-effort, lihat _finalizer()), _get_labels() di
+            # visualization_agent.py sudah punya fallback aman ke 'Provinsi'.
+            for key in ('entity_type', 'entity_label', 'data_source_label'):
+                if result_data.get(key):
+                    analysis[key] = result_data[key]
+
             if not top_items:
                 return []
 
@@ -988,6 +1007,18 @@ class DSStarOrchestrator:
                     for it in top_items
                 ]
                 analysis['all_provinces'] = analysis['top_provinces']
+
+                # BUG LAMA (sudah ada sebelum perubahan Paluta): _create_ranking_viz
+                # dan _create_comparison_viz di visualization_agent.py membaca
+                # data['data'] (parameter 'aggregated' di bawah), tapi 'aggregated'
+                # sebelumnya cuma pernah diisi {'type': ...} -- 'data' key-nya
+                # tidak pernah di-set, jadi list-nya selalu kosong dan chart
+                # ranking/comparison selalu tampil "Data tidak tersedia" apa pun
+                # query-nya. Diperbaiki dengan mengisi 'data' pakai bentuk yang
+                # sama seperti top_provinces (key 'provinsi'/'total'/'percentage'
+                # -- persis yang diharapkan kedua fungsi builder itu).
+                if analysis_type in ('ranking', 'comparison'):
+                    aggregated['data'] = analysis['top_provinces']
 
             # --- Sector-based item types ---
             if not is_province or analysis_type in ('distribution', 'overview'):
