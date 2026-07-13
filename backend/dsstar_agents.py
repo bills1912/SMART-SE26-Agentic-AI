@@ -151,6 +151,18 @@ sector structure here; do not assume the national schema.
 - doc['punya_nib'] / doc['pakai_digital'] / doc['pakai_internet'] /
   doc['bersertifikat_halal'] / doc['mitra_kdkmp'] = integer or None
   (jumlah usaha dengan indikator tsb bernilai "Ya")
+- doc['rata_rata_pendapatan_usaha'] / doc['median_pendapatan_usaha'] /
+  doc['n_pendapatan_usaha'] = number or None -- rata-rata, median, dan
+  jumlah sampel pendapatan usaha (Rupiah) di desa ini. SELALU utamakan
+  MEDIAN di atas rata-rata untuk deskripsi "usaha tipikal" -- data
+  pendapatan usaha riil di Paluta SANGAT TIMPANG (segelintir usaha besar
+  bisa menarik rata-rata jauh ke atas dari kondisi mayoritas usaha kecil).
+  Field serupa juga ada untuk:
+    - pengeluaran_usaha (biaya operasional usaha)
+    - aset_usaha (nilai aset usaha)
+    - pendapatan_keluarga_bulanan (pendapatan rumah tangga per bulan)
+    - pengeluaran_keluarga_bulanan (pengeluaran rumah tangga per bulan)
+  masing-masing dengan prefix rata_rata_/median_/n_ yang sama.
 
 ALL count fields above can be Python `None` (not just missing/0) -- this is
 INTENTIONAL small-cell suppression, see the PRIVACY RULE elsewhere in this
@@ -871,7 +883,10 @@ class DSStarOrchestrator:
                 "\n\nOPTIONAL extra keys, include ONLY when relevant to the question: "
                 "(a) If the question is about an ADOPTION RATE / PERCENTAGE indicator (NIB "
                 "ownership, digital tech adoption, internet usage, halal certification, KDKMP "
-                "partnership), add \"indicator_rates\": a list of "
+                "partnership), add \"indicator_rates\": a list of AT MOST 3 items (pick the "
+                "3 most relevant to the question, ordered by relevance -- each extra item "
+                "triggers a separate expensive AI narration call on the client, so keep this "
+                "short) in the form "
                 "{\"indicator\": \"<nama indikator dlm Bahasa Indonesia>\", \"percentage\": <0-100 "
                 "float, rounded 1 decimal>, \"count\": <int>, \"total\": <int>, "
                 "\"suppressed\": <true if underlying count was null>}. "

@@ -584,7 +584,14 @@ class VisualizationAgent:
         rates = analysis.get('indicator_rates', [])
         _, source_label = self._get_labels(analysis)
 
-        for i, item in enumerate(rates[:6]):
+        # Dibatasi 3 (sebelumnya 6): setiap kartu visualisasi memicu
+        # pemanggilan POST /chat TERPISAH dari ChartNarrativeWidget di Flutter
+        # (untuk narasi AI di bawah chart) -- 6 kartu = 6 request penuh
+        # pipeline DS-STAR SEKALIGUS, yang terbukti membebani backend sampai
+        # 502. Dibatasi ke 3 indikator paling relevan (diambil dari urutan
+        # yang sudah diminta di prompt finalizer, biasanya yang paling
+        # relevan dgn pertanyaan disebut duluan oleh LLM).
+        for i, item in enumerate(rates[:3]):
             name = item.get('indicator', f'Indikator {i+1}')
             pct = item.get('percentage')
             suppressed = item.get('suppressed', False) or pct is None
