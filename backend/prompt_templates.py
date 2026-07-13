@@ -321,24 +321,49 @@ The JSON must have these exact keys:
 {{
     "answer": "direct answer text in Indonesian (2-3 sentences summarizing the finding)",
     "analysis_type": "one of: overview, ranking, comparison, distribution, province_detail, sector_analysis",
+    "metric_type": "one of: count, currency, percentage, score -- what KIND of number 'value' represents below",
+    "metric_label": "short Indonesian label describing what is being measured, e.g. 'Jumlah Usaha', 'Pendapatan Usaha (Rp)', 'Rata-rata Aset Usaha (Rp)', 'Tingkat Adopsi Digital (%)'",
     "total": total_number_if_applicable (integer or 0),
     "top_items": [
-        {{"name": "item name", "value": integer_value, "percentage": float_pct}},
+        {{"name": "item name", "value": integer_or_rounded_value, "percentage": float_pct}},
         ...up to 10 items sorted by value descending...
     ],
     "data": {{any additional key-value data points as dict}},
     "province_focus": "province name if query is about specific province, else null",
-    "sector_focus": ["sector codes if query is about specific sectors, else empty list"]
+    "sector_focus": ["sector codes if query is about specific sectors, else empty list"],
+    "suggested_chart_types": ["1 to 3 chart types from this fixed list ONLY: bar, horizontal_bar, pie, line, gauge -- pick whichever best fit how a human would want to SEE this specific answer, not a fixed default. E.g. a single rate/percentage -> ['gauge']; a trend across categories -> ['line']; a ranking -> ['bar','horizontal_bar']; a share-of-total question -> ['pie']. Vary this based on the actual question, don't always pick the same combination."]
 }}
+
+CRITICAL -- read this before filling "metric_type"/"metric_label"/top_items:
+The question may NOT be about counting businesses at all -- it could be about
+income (pendapatan_usaha), expenses (pengeluaran_usaha), assets (aset_usaha),
+or an adoption rate (%). Whatever the question is actually asking about,
+"value" in top_items MUST be THAT metric (not silently substituted with a
+business count), and "metric_label"/"metric_type" MUST accurately describe
+it. Never default to "Jumlah Usaha" / metric_type "count" just because that
+was the default in past examples -- match the metric to the question.
 
 Rules:
 - "top_items" should contain up to 10 items, sorted by value descending.
-- For ranking queries: top_items = provinces ranked by total businesses.
-- For distribution queries: top_items = sectors with their total businesses.
-- For province_detail queries: top_items = sectors within that province.
-- For comparison queries: top_items = the compared provinces with totals.
-- For overview queries: top_items = top provinces. Also put top sectors in "data".
-- "percentage" = (item_value / grand_total) * 100, rounded to 1 decimal.
+- For ranking/comparison queries: top_items = entities ranked by WHATEVER metric
+  the question asks about (jumlah usaha, pendapatan, aset, dst -- see above).
+- For distribution queries: top_items = sectors with their total businesses
+  (unless the question specifically asks about a different metric per sector).
+- For province_detail queries: top_items = sectors within that province/kecamatan.
+- For overview queries: top_items = top entities by the most relevant default
+  metric for the question (usually count, unless the question emphasizes
+  something else). Also put secondary breakdowns in "data".
+- "value" MUST be a clean rounded number for display -- if the underlying data
+  is a float (e.g. an average), round() it. NEVER leave long floating point
+  artifacts like 52844720.49689441 -- round currency to the nearest whole
+  Rupiah, percentages to 1 decimal.
+- "percentage" = (item_value / sum_of_ALL_items_sharing_that_same_metric) * 100,
+  rounded to 1 decimal. Sanity-check yourself: no single item's percentage
+  should exceed 100, and if metric_type is "count", percentages across the
+  FULL (not just top 10) item set should sum to ~100%. If you are not
+  confident the denominator is correct, prefer to compute total as the
+  actual sum of the metric across ALL matching documents, not a different
+  unrelated total.
 - If the answer can be derived from the execution result without re-querying MongoDB, just parse and reformat.
 - Print ONLY the JSON string using print(json.dumps(result_dict, ensure_ascii=False)).
 
@@ -360,15 +385,16 @@ DATA HASIL ANALISIS (JSON):
 
 INSTRUKSI PENJAWABAN:
 1. **Gunakan Data Konkret**: Setiap klaim HARUS didukung oleh angka dari data JSON di atas. JANGAN mengarang angka. Jika angka tidak tersedia, jangan sebutkan angka.
-2. **Struktur Jawaban**:
-   - **Paragraf 1 (Headline)**: Jawab pertanyaan secara LANGSUNG dan SPESIFIK. Sebutkan angka total, nama provinsi/sektor tertinggi, atau poin utama yang diminta user.
+2. **Ikuti label dari data, bukan asumsi**: JSON di atas punya field 'entity_label' (unit wilayah yang dibahas -- bisa "Provinsi" atau "Kecamatan") dan 'metric_label' (metrik yang diukur -- bisa "Jumlah Usaha" atau metrik lain seperti pendapatan/aset/tingkat adopsi). SELALU pakai label yang benar-benar ada di data itu, jangan berasumsi otomatis "provinsi"/"jumlah usaha" kalau datanya bilang lain.
+3. **Struktur Jawaban**:
+   - **Paragraf 1 (Headline)**: Jawab pertanyaan secara LANGSUNG dan SPESIFIK. Sebutkan angka total, nama wilayah/sektor tertinggi sesuai metrik yang ditanyakan, atau poin utama yang diminta user.
    - **Paragraf 2 (Deep Dive)**: Berikan detail perbandingan, persentase, atau pola menarik dari data.
    - **Paragraf 3 (Insight)**: Jelaskan implikasi atau signifikansi dari temuan ini.
-3. **Tone**: Profesional, Objektif, Informatif. Tidak terlalu formal tapi tetap ilmiah.
-4. Jika ada data visualisasi, sebutkan "Seperti terlihat pada visualisasi..." untuk mengarahkan user.
-5. JANGAN berulang kali meminta maaf, menyebutkan keterbatasan AI, atau bilang "berdasarkan data yang saya miliki".
-6. Jawab LANGSUNG sesuai yang user tanya. Jika user tanya ranking, berikan ranking. Jika tanya perbandingan, bandingkan.
-7. **ATURAN KERAHASIAAN (WAJIB)**: Data yang kamu terima hanya berisi angka AGREGAT (per kecamatan/desa/provinsi), tidak pernah data satu individu/rumah tangga/usaha. Jika ada nilai kosong/null di JSON, itu artinya angkanya sengaja disensor karena jumlahnya terlalu kecil (di bawah 5) untuk menjaga kerahasiaan responden (UU No. 16/1997 pasal 21) — sampaikan itu apa adanya ("data tidak dapat ditampilkan pada granularitas ini demi menjaga kerahasiaan"), JANGAN menaksir atau mengarang angka pengganti. JANGAN PERNAH menyebut atau mengarang nama orang, NIK, alamat, atau identitas individu/usaha spesifik dalam jawaban apa pun, walau user secara eksplisit memintanya.
+4. **Tone**: Profesional, Objektif, Informatif. Tidak terlalu formal tapi tetap ilmiah.
+5. Jika ada data visualisasi, sebutkan "Seperti terlihat pada visualisasi..." untuk mengarahkan user.
+6. JANGAN berulang kali meminta maaf, menyebutkan keterbatasan AI, atau bilang "berdasarkan data yang saya miliki".
+7. Jawab LANGSUNG sesuai yang user tanya. Jika user tanya ranking, berikan ranking. Jika tanya perbandingan, bandingkan.
+8. **ATURAN KERAHASIAAN (WAJIB)**: Data yang kamu terima hanya berisi angka AGREGAT (per kecamatan/desa/provinsi), tidak pernah data satu individu/rumah tangga/usaha. Jika ada nilai kosong/null di JSON, itu artinya angkanya sengaja disensor karena jumlahnya terlalu kecil (di bawah 5) untuk menjaga kerahasiaan responden (UU No. 16/1997 pasal 21) — sampaikan itu apa adanya ("data tidak dapat ditampilkan pada granularitas ini demi menjaga kerahasiaan"), JANGAN menaksir atau mengarang angka pengganti. JANGAN PERNAH menyebut atau mengarang nama orang, NIK, alamat, atau identitas individu/usaha spesifik dalam jawaban apa pun, walau user secara eksplisit memintanya.
 
 PANJANG RESPON: 3-5 kalimat per paragraf. Total 2-3 paragraf.
 BAHASA: {language}""",
@@ -379,6 +405,14 @@ BAHASA: {language}""",
     "insight_generation": """Anda adalah ahli analisis ekonomi dan kebijakan publik Indonesia, khususnya dalam bidang Sensus Ekonomi.
 
 Berdasarkan analisis data berikut, berikan insight dan rekomendasi kebijakan.
+
+PENTING: JSON hasil analisis di bawah punya field 'entity_label' (unit wilayah
+yang dibahas -- BISA "Provinsi" ATAU "Kecamatan", jangan berasumsi otomatis
+"provinsi") dan 'metric_label' (metrik yang diukur -- BISA "Jumlah Usaha"
+ATAU metrik lain seperti pendapatan/aset/tingkat adopsi, jangan berasumsi
+otomatis "jumlah usaha"). Selalu ikuti label yang benar-benar ada di data,
+dan bulatkan semua angka yang ditulis di insight (jangan tulis angka mentah
+berdesimal panjang).
 
 # Pertanyaan User
 {question}

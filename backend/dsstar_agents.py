@@ -862,10 +862,16 @@ class DSStarOrchestrator:
         # persis penyebab bug "Data tidak tersedia" yang sempat terjadi.
         base_schema = (
             "Print ONLY a single JSON object to stdout (no other text). "
-            "Required keys: answer, analysis_type, total, top_items, data, "
-            "province_focus, sector_focus. Follow the top_items schema EXACTLY "
+            "Required keys: answer, analysis_type, metric_type, metric_label, "
+            "total, top_items, data, province_focus, sector_focus, "
+            "suggested_chart_types. Follow the top_items schema EXACTLY "
             "as shown above ({\"name\": ..., \"value\": ..., \"percentage\": ...}) -- "
-            "do not rename, add, or remove keys inside top_items."
+            "do not rename, add, or remove keys inside top_items. "
+            "CRITICAL: match metric_type/metric_label/top_items' values to what "
+            "the question ACTUALLY asks about -- if it's about income, assets, "
+            "or a rate, do NOT default to counting businesses (see full schema "
+            "notes above for details and the percentage-calculation rule). "
+            "Round every numeric value before output (no long float artifacts)."
         )
 
         if is_paluta:
@@ -972,6 +978,33 @@ class DSStarOrchestrator:
                 "Silakan lihat visualisasi untuk informasi lebih detail."
             )
 
+    @staticmethod
+    def _sanitize_top_items(top_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Lapisan pertahanan kedua terhadap kesalahan matematika kode yang
+        di-generate LLM (pernah ditemukan: persentase 293.6%, nilai dengan
+        8 desimal mengambang seperti 52844720.49689441). Karena finalizer
+        adalah kode yang ditulis LLM (bukan logika Python tetap), tidak bisa
+        dijamin 100% benar setiap saat -- jadi di sini kita BULATKAN ulang
+        semua value, dan HITUNG ULANG percentage relatif terhadap jumlah
+        semua item yang ditampilkan (dijamin selalu <=100% dan konsisten),
+        alih-alih memercayai mentah-mentah angka percentage dari LLM.
+        """
+        if not top_items:
+            return []
+        cleaned = []
+        for it in top_items:
+            try:
+                val = float(it.get('value', 0) or 0)
+            except (TypeError, ValueError):
+                val = 0
+            cleaned.append({**it, 'value': round(val)})
+
+        grand_total = sum(it['value'] for it in cleaned)
+        for it in cleaned:
+            it['percentage'] = round((it['value'] / grand_total) * 100, 1) if grand_total > 0 else 0.0
+        return cleaned
+
     def _build_visualizations(self, result_data: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Build ECharts configs using the existing VisualizationAgent."""
         try:
@@ -979,22 +1012,52 @@ class DSStarOrchestrator:
             viz_agent = VisualizationAgent()
 
             analysis_type = result_data.get('analysis_type', 'overview')
-            top_items = result_data.get('top_items', [])
+            top_items = self._sanitize_top_items(result_data.get('top_items', []))
             data = result_data.get('data', {})
 
             analysis = {'total_usaha': result_data.get('total', 0)}
             aggregated = {'type': analysis_type}
 
-            # Teruskan label dinamis (kecamatan vs provinsi) dari hasil
-            # finalizer, KALAU ada -- kalau LLM tidak menyertakannya (field
-            # ini best-effort, lihat _finalizer()), _get_labels() di
-            # visualization_agent.py sudah punya fallback aman ke 'Provinsi'.
-            for key in ('entity_type', 'entity_label', 'data_source_label'):
+            # Teruskan label dinamis (kecamatan vs provinsi, DAN metrik yang
+            # sedang diukur -- jumlah usaha vs pendapatan vs aset vs rate)
+            # dari hasil finalizer, KALAU ada -- kalau LLM tidak
+            # menyertakannya, _get_labels() di visualization_agent.py sudah
+            # punya fallback aman ke default lama ('Provinsi'/'Jumlah Usaha').
+            for key in ('entity_type', 'entity_label', 'data_source_label',
+                        'metric_type', 'metric_label'):
                 if result_data.get(key):
                     analysis[key] = result_data[key]
 
             if not top_items:
                 return []
+
+            # --- Query fokus pada SATU rate/persentase -> gauge, apa pun
+            # konteksnya (nasional maupun Paluta) -- bukan cuma indikator
+            # Paluta seperti sebelumnya. Contoh: "berapa persen usaha di
+            # Jawa Barat yang berbadan hukum PT?" -> 1-3 item, metric_type
+            # percentage -> lebih pas sebagai gauge drpd bar chart ranking.
+            suggested = result_data.get('suggested_chart_types') or []
+            metric_type = result_data.get('metric_type', 'count')
+            if (
+                'gauge' in suggested
+                or (metric_type == 'percentage' and len(top_items) <= 3)
+            ):
+                _, source_label = viz_agent._get_labels(analysis)
+                gauge_vizs = []
+                for i, it in enumerate(top_items[:3]):
+                    pct = it['value'] if metric_type == 'percentage' else it.get('percentage', 0)
+                    gauge_vizs.append(viz_agent._create_paluta_indicator_viz({
+                        **analysis,
+                        'indicator_rates': [{
+                            'indicator': it['name'],
+                            'percentage': pct,
+                            'count': it.get('count'),
+                            'total': result_data.get('total'),
+                            'suppressed': it['value'] is None,
+                        }],
+                    })[0])
+                if gauge_vizs:
+                    return [v.dict() for v in gauge_vizs]
 
             # Determine whether top_items represent provinces/kecamatan
             # (rendered as a region-style chart) or sectors.
@@ -1088,6 +1151,21 @@ class DSStarOrchestrator:
                 aggregated['type'] = 'sector_analysis'
 
             visualizations = viz_agent.create_visualizations(analysis, aggregated)
+
+            # Variasi tambahan: kalau finalizer menyarankan 'line' (mis. utk
+            # pertanyaan yang berorientasi tren/perbandingan bertahap) dan
+            # datanya berbentuk provinsi/kecamatan dgn cukup item, tambahkan
+            # line chart di atas bundel default -- supaya jenis visualisasi
+            # benar-benar mengikuti konteks pertanyaan, bukan cuma kombinasi
+            # tetap yang sama setiap saat.
+            if 'line' in suggested and aggregated.get('data') and analysis_type != 'comparison':
+                try:
+                    comparison_vizs = viz_agent._create_comparison_viz(analysis, aggregated)
+                    line_viz = next((v for v in comparison_vizs if 'line' in v.config.get('series', [{}])[0].get('type', '')), None)
+                    if line_viz:
+                        visualizations.append(line_viz)
+                except Exception as e:
+                    logger.warning(f"[Phase 4] Gagal menambah line chart tambahan: {e}")
             return [viz.dict() for viz in visualizations]
 
         except Exception as e:
@@ -1116,7 +1194,14 @@ class DSStarOrchestrator:
             from insight_agent import InsightGenerationAgent
             agent = InsightGenerationAgent()
 
-            # Build a minimal analysis dict compatible with InsightGenerationAgent
+            # Build a minimal analysis dict compatible with InsightGenerationAgent.
+            # PENTING: pakai _sanitize_top_items (bulat + percentage yang benar)
+            # -- sebelumnya di sini dipakai top_items MENTAH langsung dari
+            # result_data, jadi insight bisa mewarisi angka desimal panjang &
+            # percentage salah hitung dari kode yang di-generate LLM. Juga
+            # teruskan entity_label/metric_label/data_source_label supaya
+            # InsightGenerationAgent tidak lagi hardcode "provinsi"/"usaha".
+            sanitized_items = self._sanitize_top_items(result_data.get('top_items', []))
             analysis = {
                 'total_usaha': result_data.get('total', 0),
                 'top_provinces': [
@@ -1125,9 +1210,13 @@ class DSStarOrchestrator:
                         'total': it['value'],
                         'percentage': it.get('percentage', 0)
                     }
-                    for it in result_data.get('top_items', [])
+                    for it in sanitized_items
                 ],
             }
+            for key in ('entity_type', 'entity_label', 'data_source_label',
+                        'metric_type', 'metric_label'):
+                if result_data.get(key):
+                    analysis[key] = result_data[key]
             aggregated = {'type': result_data.get('analysis_type', 'overview')}
 
             insight_result = await agent.generate_insights(
@@ -1193,26 +1282,39 @@ class DSStarOrchestrator:
                 logger.warning(f"[Phase 4 Tier 2] Direct LLM insight generation failed: {e}")
 
         # --- Tier 3: Rule-based fallback (always runs if still insufficient) ---
+        # PERBAIKAN PENTING: versi sebelumnya hardcode "provinsi" dan "unit
+        # usaha" di sini -- ini SALAH SATU sumber laporan "rekomendasi masih
+        # template, pakai provinsi" karena Tier 3 ini yang jalan kalau Tier 1
+        # (InsightGenerationAgent) dan Tier 2 (LLM langsung) sama-sama gagal/
+        # tidak cukup. Sekarang dinamis: pakai entity_label/metric_label dari
+        # hasil finalizer, dan top_items yang sudah dibulatkan+percentage
+        # dihitung ulang dengan benar (_sanitize_top_items).
+        entity_label = result_data.get('entity_label') or 'Provinsi'
+        metric_label = result_data.get('metric_label') or 'Jumlah Usaha'
+
         if len(insights) < 2:
-            top_items = result_data.get('top_items', [])
+            top_items = self._sanitize_top_items(result_data.get('top_items', []))
             total = result_data.get('total', 0)
 
             insights = [
-                f"Data Sensus Ekonomi 2016 menunjukkan total {total:,} unit usaha di Indonesia."
-                if total else "Data Sensus Ekonomi 2016 telah berhasil dianalisis."
+                f"Data {result_data.get('data_source_label') or 'Sensus Ekonomi'} menunjukkan "
+                f"total {total:,} untuk {metric_label.lower()} yang dianalisis."
+                if total else f"Data {metric_label.lower()} per {entity_label.lower()} telah berhasil dianalisis."
             ]
             if top_items:
                 top = top_items[0]
                 insights.append(
-                    f"{top['name']} menempati posisi teratas dengan {top['value']:,} unit usaha "
-                    f"({top.get('percentage', 0):.1f}% dari total)."
+                    f"{top['name']} menempati posisi teratas untuk {metric_label} "
+                    f"dengan {top['value']:,} ({top.get('percentage', 0):.1f}% dari total yang ditampilkan)."
                 )
             if len(top_items) >= 3:
                 top3_total = sum(it['value'] for it in top_items[:3])
-                top3_pct = (top3_total / total * 100) if total > 0 else 0
+                shown_total = sum(it['value'] for it in top_items) or 1
+                top3_pct = (top3_total / shown_total) * 100
                 insights.append(
-                    f"Tiga teratas menguasai {top3_pct:.1f}% dari total, "
-                    f"menunjukkan konsentrasi ekonomi yang signifikan."
+                    f"Tiga {entity_label.lower()} teratas menyumbang {top3_pct:.1f}% dari total "
+                    f"{metric_label.lower()} yang ditampilkan, menunjukkan tingkat konsentrasi "
+                    f"{'yang cukup tinggi' if top3_pct > 60 else 'yang relatif merata'}."
                 )
             logger.info(f"[Phase 4 Tier 3] Fallback: {len(insights)} insights")
 
@@ -1221,48 +1323,25 @@ class DSStarOrchestrator:
             policies = [
                 {
                     'id': str(datetime.utcnow().timestamp()),
-                    'title': 'Pemerataan Pembangunan Ekonomi',
+                    'title': f'Pemerataan {metric_label} Antar {entity_label}',
                     'description': (
-                        'Mendorong pemerataan distribusi usaha melalui insentif fiskal '
-                        'dan kemudahan perizinan di daerah tertinggal.'
+                        f'Mendorong pemerataan {metric_label.lower()} di seluruh {entity_label.lower()} '
+                        f'melalui kebijakan yang disesuaikan dengan kondisi & potensi masing-masing wilayah.'
                     ),
-                    'priority': 'high',
+                    'priority': 'medium',
                     'category': 'economic',
                     'impact': (
-                        'Meningkatkan pertumbuhan ekonomi inklusif dan mengurangi '
-                        'kesenjangan antar wilayah.'
+                        f'Berpotensi mengurangi kesenjangan {metric_label.lower()} antar {entity_label.lower()}.'
                     ),
                     'implementation_steps': [
-                        'Identifikasi provinsi dengan jumlah usaha rendah',
-                        'Buat program insentif pajak untuk daerah tertinggal',
-                        'Sederhanakan prosedur perizinan usaha',
-                        'Tingkatkan infrastruktur pendukung ekonomi'
+                        f'Identifikasi {entity_label.lower()} dengan {metric_label.lower()} terendah dari data ini',
+                        'Telusuri penyebab spesifik sebelum menyusun program (jangan generalisasi)',
+                        'Susun program percontohan di 1-2 wilayah prioritas sebelum diperluas',
                     ],
                     'supporting_insights': [],
                     'supporting_data_ids': [],
                     'created_at': now
                 },
-                {
-                    'id': str(datetime.utcnow().timestamp()) + '_2',
-                    'title': 'Diversifikasi Sektor Ekonomi',
-                    'description': (
-                        'Mendorong pengembangan sektor non-perdagangan untuk mengurangi '
-                        'ketergantungan pada satu sektor dominan.'
-                    ),
-                    'priority': 'medium',
-                    'category': 'economic',
-                    'impact': (
-                        'Meningkatkan ketahanan ekonomi daerah terhadap guncangan sektoral.'
-                    ),
-                    'implementation_steps': [
-                        'Analisis sektor potensial per wilayah',
-                        'Buat program pelatihan kewirausahaan sektor baru',
-                        'Fasilitasi akses permodalan untuk sektor underserved'
-                    ],
-                    'supporting_insights': [],
-                    'supporting_data_ids': [],
-                    'created_at': now
-                }
             ]
             logger.info(f"[Phase 4 Tier 3] Fallback: {len(policies)} policies")
 

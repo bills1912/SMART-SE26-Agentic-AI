@@ -44,6 +44,20 @@ class VisualizationAgent:
         source_label = analysis.get('data_source_label') or 'Sensus Ekonomi 2016'
         return entity_label, source_label
 
+    def _get_metric_label(self, analysis: Dict[str, Any], default: str = 'Jumlah Usaha') -> str:
+        """
+        Label metrik yang SEDANG DIUKUR (bukan entitas wilayahnya) --
+        misalnya 'Jumlah Usaha', 'Pendapatan Usaha (Rp)', 'Rata-rata Aset
+        Usaha (Rp)', dst. Sebelum ini SEMUA judul chart hardcode 'Jumlah
+        Usaha' apa pun metrik yang sebenarnya ditanyakan user (mis. tanya
+        soal pendapatan, chart tetap bertuliskan "Jumlah Usaha" padahal
+        angkanya rupiah) -- itu penyebab langsung laporan chart yang
+        "tidak relevan". Diambil dari field 'metric_label' yang (kalau ada)
+        disuntikkan finalizer DS-STAR; fallback ke 'Jumlah Usaha' supaya
+        query lama/cache lama tetap tampil seperti sebelumnya.
+        """
+        return analysis.get('metric_label') or default
+
     def create_visualizations(
         self, 
         analysis: Dict[str, Any], 
@@ -103,6 +117,7 @@ class VisualizationAgent:
         """Create comprehensive overview visualizations"""
         visualizations = []
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         
         # 1. Top 10 Provinces Bar Chart
         top_provinces = analysis.get('top_provinces', [])
@@ -113,14 +128,14 @@ class VisualizationAgent:
             viz1 = VisualizationConfig(
                 id=self._generate_unique_id("overview_provinces"),
                 type="chart",
-                title=f"Top 10 {entity_label} dengan Jumlah Usaha Terbanyak",
+                title=f"Top 10 {entity_label} dengan {metric_label} Terbanyak",
                 config={
-                    "title": {"text": f"Top 10 {entity_label} dengan Jumlah Usaha Terbanyak", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
+                    "title": {"text": f"Top 10 {entity_label} dengan {metric_label} Terbanyak", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                     "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
                     "grid": {"left": "3%", "right": "4%", "bottom": "15%", "containLabel": True},
                     "xAxis": {"type": "category", "data": provinces, "axisLabel": {"rotate": 45, "color": "#666", "fontSize": 10}},
                     "yAxis": {"type": "value", "axisLabel": {"color": "#666"}},
-                    "series": [{"name": "Jumlah Usaha", "type": "bar", "data": values, "itemStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": COLORS['gradient']}}, "label": {"show": True, "position": "top", "fontSize": 9}}]
+                    "series": [{"name": metric_label, "type": "bar", "data": values, "itemStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": COLORS['gradient']}}, "label": {"show": True, "position": "top", "fontSize": 9}}]
                 },
                 data={"source": source_label, "type": "province_ranking"}
             )
@@ -143,7 +158,7 @@ class VisualizationAgent:
                     "title": {"text": "Distribusi Usaha per Sektor Ekonomi", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                     "tooltip": {"trigger": "item", "formatter": "{b}: {c:,} ({d}%)"},
                     "legend": {"orient": "vertical", "left": "left", "top": "middle", "textStyle": {"fontSize": 10}},
-                    "series": [{"name": "Jumlah Usaha", "type": "pie", "radius": ["35%", "65%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%", "fontSize": 10}, "data": pie_data}]
+                    "series": [{"name": metric_label, "type": "pie", "radius": ["35%", "65%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%", "fontSize": 10}, "data": pie_data}]
                 },
                 data={"source": source_label, "type": "sector_distribution"}
             )
@@ -158,14 +173,14 @@ class VisualizationAgent:
             viz3 = VisualizationConfig(
                 id=self._generate_unique_id("overview_all_provinces"),
                 type="chart",
-                title=f"Perbandingan Jumlah Usaha Antar {entity_label} (Top 20)",
+                title=f"Perbandingan {metric_label} Antar {entity_label} (Top 20)",
                 config={
-                    "title": {"text": f"Perbandingan Jumlah Usaha Antar {entity_label} (Top 20)", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
+                    "title": {"text": f"Perbandingan {metric_label} Antar {entity_label} (Top 20)", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                     "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
                     "grid": {"left": "20%", "right": "10%", "bottom": "5%", "containLabel": True},
                     "xAxis": {"type": "value"},
                     "yAxis": {"type": "category", "data": list(reversed(provinces)), "axisLabel": {"fontSize": 10}},
-                    "series": [{"name": "Jumlah Usaha", "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 9}}]
+                    "series": [{"name": metric_label, "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 9}}]
                 },
                 data={"source": source_label, "type": "province_comparison"}
             )
@@ -177,6 +192,7 @@ class VisualizationAgent:
         """Visualisasi ranking provinsi - 2-3 charts"""
         visualizations = []
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         ranked_data = data.get('data', [])[:10]
         
         provinces = [item.get('provinsi', '') for item in ranked_data]
@@ -186,13 +202,13 @@ class VisualizationAgent:
         viz1 = VisualizationConfig(
             id=self._generate_unique_id("ranking_bar"),
             type="chart",
-            title=f"Top 10 {entity_label} Berdasarkan Jumlah Usaha",
+            title=f"Top 10 {entity_label} Berdasarkan {metric_label}",
             config={
-                "title": {"text": f"Top 10 {entity_label} Berdasarkan Jumlah Usaha", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 18, "fontWeight": "bold"}},
+                "title": {"text": f"Top 10 {entity_label} Berdasarkan {metric_label}", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 18, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
                 "xAxis": {"type": "category", "data": provinces, "axisLabel": {"rotate": 45, "color": "#666", "fontSize": 11}},
                 "yAxis": {"type": "value", "axisLabel": {"color": "#666"}},
-                "series": [{"name": "Jumlah Usaha", "type": "bar", "data": values, "itemStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": COLORS['gradient']}}, "label": {"show": True, "position": "top", "fontSize": 10}}]
+                "series": [{"name": metric_label, "type": "bar", "data": values, "itemStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": COLORS['gradient']}}, "label": {"show": True, "position": "top", "fontSize": 10}}]
             },
             data={"source": source_label, "provinces": provinces}
         )
@@ -204,12 +220,12 @@ class VisualizationAgent:
             type="chart",
             title=f"Ranking {entity_label} (Horizontal)",
             config={
-                "title": {"text": f"Ranking {entity_label} Berdasarkan Jumlah Usaha", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
+                "title": {"text": f"Ranking {entity_label} Berdasarkan {metric_label}", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
                 "grid": {"left": "20%", "right": "10%", "bottom": "5%", "containLabel": True},
                 "xAxis": {"type": "value"},
                 "yAxis": {"type": "category", "data": list(reversed(provinces)), "axisLabel": {"fontSize": 11}},
-                "series": [{"name": "Jumlah Usaha", "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 10}}]
+                "series": [{"name": metric_label, "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 10}}]
             },
             data={"source": source_label}
         )
@@ -233,7 +249,7 @@ class VisualizationAgent:
                     "title": {"text": f"Konsentrasi Usaha: Top 3 vs {entity_label} Lainnya", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                     "tooltip": {"trigger": "item", "formatter": "{b}: {c:,} ({d}%)"},
                     "legend": {"orient": "vertical", "left": "left", "top": "middle"},
-                    "series": [{"name": "Jumlah Usaha", "type": "pie", "radius": ["40%", "70%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%"}, "data": pie_data}]
+                    "series": [{"name": metric_label, "type": "pie", "radius": ["40%", "70%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%"}, "data": pie_data}]
                 },
                 data={"source": source_label}
             )
@@ -245,6 +261,7 @@ class VisualizationAgent:
         """Visualisasi perbandingan provinsi - 2 charts"""
         visualizations = []
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         comparison_data = data.get('data', [])
         
         provinces = [item.get('provinsi', '') for item in comparison_data]
@@ -254,13 +271,13 @@ class VisualizationAgent:
         viz1 = VisualizationConfig(
             id=self._generate_unique_id("comparison_bar"),
             type="chart",
-            title=f"Perbandingan Jumlah Usaha Antar {entity_label}",
+            title=f"Perbandingan {metric_label} Antar {entity_label}",
             config={
-                "title": {"text": f"Perbandingan Jumlah Usaha Antar {entity_label}", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 18, "fontWeight": "bold"}},
+                "title": {"text": f"Perbandingan {metric_label} Antar {entity_label}", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 18, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "axis", "axisPointer": {"type": "shadow"}},
                 "xAxis": {"type": "category", "data": provinces, "axisLabel": {"rotate": 45, "color": "#666", "fontSize": 10}},
                 "yAxis": {"type": "value", "axisLabel": {"color": "#666"}},
-                "series": [{"name": "Jumlah Usaha", "type": "bar", "data": [{"value": v, "itemStyle": {"color": COLORS['sectors'][i % len(COLORS['sectors'])]}} for i, v in enumerate(values)], "label": {"show": True, "position": "top", "fontSize": 10}}]
+                "series": [{"name": metric_label, "type": "bar", "data": [{"value": v, "itemStyle": {"color": COLORS['sectors'][i % len(COLORS['sectors'])]}} for i, v in enumerate(values)], "label": {"show": True, "position": "top", "fontSize": 10}}]
             },
             data={"source": source_label}
         )
@@ -270,13 +287,13 @@ class VisualizationAgent:
         viz2 = VisualizationConfig(
             id=self._generate_unique_id("comparison_line"),
             type="chart",
-            title=f"Tren Perbandingan Antar {entity_label}",
+            title=f"Tren {metric_label} Antar {entity_label}",
             config={
                 "title": {"text": "Perbandingan Jumlah Usaha", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 18, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "axis"},
                 "xAxis": {"type": "category", "data": provinces, "axisLabel": {"rotate": 45, "color": "#666", "fontSize": 10}},
                 "yAxis": {"type": "value", "axisLabel": {"color": "#666"}},
-                "series": [{"name": "Jumlah Usaha", "type": "line", "data": values, "smooth": True, "itemStyle": {"color": "#e74c3c"}, "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": [{"offset": 0, "color": "rgba(231, 76, 60, 0.3)"}, {"offset": 1, "color": "rgba(231, 76, 60, 0.05)"}]}}, "label": {"show": True, "position": "top", "fontSize": 9}}]
+                "series": [{"name": metric_label, "type": "line", "data": values, "smooth": True, "itemStyle": {"color": "#e74c3c"}, "areaStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": [{"offset": 0, "color": "rgba(231, 76, 60, 0.3)"}, {"offset": 1, "color": "rgba(231, 76, 60, 0.05)"}]}}, "label": {"show": True, "position": "top", "fontSize": 9}}]
             },
             data={"source": source_label}
         )
@@ -288,6 +305,7 @@ class VisualizationAgent:
         """Visualisasi distribusi sektor - 2-3 charts"""
         visualizations = []
         _, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         distribution_detail = analysis.get('distribution_detail', [])
         
         if not distribution_detail:
@@ -307,7 +325,7 @@ class VisualizationAgent:
                 "title": {"text": "Distribusi Usaha Per Sektor", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 18, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "item", "formatter": "{b}: {c:,} ({d}%)"},
                 "legend": {"orient": "vertical", "left": "left", "top": "middle", "textStyle": {"fontSize": 10}},
-                "series": [{"name": "Jumlah Usaha", "type": "pie", "radius": ["40%", "70%"], "avoidLabelOverlap": False, "label": {"show": True, "formatter": "{d}%", "fontSize": 11}, "emphasis": {"label": {"show": True, "fontSize": 14, "fontWeight": "bold"}}, "data": pie_data}]
+                "series": [{"name": metric_label, "type": "pie", "radius": ["40%", "70%"], "avoidLabelOverlap": False, "label": {"show": True, "formatter": "{d}%", "fontSize": 11}, "emphasis": {"label": {"show": True, "fontSize": 14, "fontWeight": "bold"}}, "data": pie_data}]
             },
             data={"source": source_label}
         )
@@ -327,7 +345,7 @@ class VisualizationAgent:
                 "grid": {"left": "25%", "right": "10%", "bottom": "5%", "containLabel": True},
                 "xAxis": {"type": "value"},
                 "yAxis": {"type": "category", "data": list(reversed(sectors)), "axisLabel": {"fontSize": 10}},
-                "series": [{"name": "Jumlah Usaha", "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 9}}]
+                "series": [{"name": metric_label, "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 9}}]
             },
             data={"source": source_label}
         )
@@ -341,6 +359,7 @@ class VisualizationAgent:
         
         provinsi = analysis.get('provinsi', data.get('provinsi', 'Unknown'))
         _, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         all_sectors = analysis.get('all_sectors', [])
         
         if not all_sectors:
@@ -361,7 +380,7 @@ class VisualizationAgent:
                 "title": {"text": f"Distribusi Sektor di {provinsi}", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "item", "formatter": "{b}: {c:,} ({d}%)"},
                 "legend": {"orient": "vertical", "left": "left", "top": "middle", "textStyle": {"fontSize": 10}},
-                "series": [{"name": "Jumlah Usaha", "type": "pie", "radius": ["35%", "65%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%", "fontSize": 10}, "data": pie_data}]
+                "series": [{"name": metric_label, "type": "pie", "radius": ["35%", "65%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%", "fontSize": 10}, "data": pie_data}]
             },
             data={"source": source_label, "provinsi": provinsi}
         )
@@ -381,7 +400,7 @@ class VisualizationAgent:
                 "grid": {"left": "25%", "right": "10%", "bottom": "5%", "containLabel": True},
                 "xAxis": {"type": "value"},
                 "yAxis": {"type": "category", "data": list(reversed(sectors)), "axisLabel": {"fontSize": 9}},
-                "series": [{"name": "Jumlah Usaha", "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 9}}]
+                "series": [{"name": metric_label, "type": "bar", "data": list(reversed(values)), "itemStyle": {"color": "#3498db"}, "label": {"show": True, "position": "right", "fontSize": 9}}]
             },
             data={"source": source_label, "provinsi": provinsi}
         )
@@ -393,6 +412,7 @@ class VisualizationAgent:
         """Visualisasi analisis sektor - 2 charts"""
         visualizations = []
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         
         all_provinces = analysis.get('all_provinces', [])
         sector_names = analysis.get('sector_names', [])
@@ -416,7 +436,7 @@ class VisualizationAgent:
                 "grid": {"left": "3%", "right": "4%", "bottom": "15%", "containLabel": True},
                 "xAxis": {"type": "category", "data": provinces, "axisLabel": {"rotate": 45, "color": "#666", "fontSize": 10}},
                 "yAxis": {"type": "value", "axisLabel": {"color": "#666"}},
-                "series": [{"name": "Jumlah Usaha", "type": "bar", "data": values, "itemStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": COLORS['gradient']}}, "label": {"show": True, "position": "top", "fontSize": 9}}]
+                "series": [{"name": metric_label, "type": "bar", "data": values, "itemStyle": {"color": {"type": "linear", "x": 0, "y": 0, "x2": 0, "y2": 1, "colorStops": COLORS['gradient']}}, "label": {"show": True, "position": "top", "fontSize": 9}}]
             },
             data={"source": source_label, "sectors": sector_names}
         )
@@ -436,7 +456,7 @@ class VisualizationAgent:
                 "title": {"text": f"Proporsi Sektor {sector_title} Antar {entity_label}", "left": "center", "textStyle": {"color": "#e74c3c", "fontSize": 16, "fontWeight": "bold"}},
                 "tooltip": {"trigger": "item", "formatter": "{b}: {c:,} ({d}%)"},
                 "legend": {"orient": "vertical", "left": "left", "top": "middle", "textStyle": {"fontSize": 10}},
-                "series": [{"name": "Jumlah Usaha", "type": "pie", "radius": ["35%", "65%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%", "fontSize": 10}, "data": pie_data}]
+                "series": [{"name": metric_label, "type": "pie", "radius": ["35%", "65%"], "center": ["60%", "50%"], "label": {"show": True, "formatter": "{d}%", "fontSize": 10}, "data": pie_data}]
             },
             data={"source": source_label, "sectors": sector_names}
         )
@@ -487,6 +507,7 @@ class VisualizationAgent:
         sectors = matrix.get('sectors', [])
         values = matrix.get('values', []) # Format: [[sector_idx, prov_idx, value], ...]
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         
         return VisualizationConfig(
             id=self._generate_unique_id("advanced_heatmap"),
@@ -508,7 +529,7 @@ class VisualizationAgent:
                     "inRange": {"color": COLORS['heatmap']}
                 },
                 "series": [{
-                    "name": "Jumlah Usaha",
+                    "name": metric_label,
                     "type": "heatmap",
                     "data": values,
                     "label": {"show": False},
@@ -522,6 +543,7 @@ class VisualizationAgent:
         """Create Radar Chart: Province/Kecamatan Specialization vs Average"""
         lq_data = analysis.get('lq_data', [])
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
         
         indicators = []
         lq_values = []
@@ -651,6 +673,7 @@ class VisualizationAgent:
         """
         breakdown = analysis.get('skala_usaha_breakdown', [])
         entity_label, source_label = self._get_labels(analysis)
+        metric_label = self._get_metric_label(analysis)
 
         kec_names = [b.get('kecamatan', b.get('provinsi', '')) for b in breakdown]
         scale_keys = [k for k in (breakdown[0].keys() if breakdown else [])
