@@ -200,6 +200,10 @@ class AuthService:
             if not user_doc:
                 logger.warning(f"User not found for session: {session_doc['user_id']}")
                 return None
+
+            # Akun dinonaktifkan dari Master Admin -> sesi tidak berlaku lagi
+            if user_doc.get("nonaktif"):
+                return None
             
             # Auto-extend session if it's going to expire within threshold
             time_until_expiry = expires_at - now
@@ -258,6 +262,12 @@ class AuthService:
         allowed = {e.strip().lower() for e in admin_emails.split(',') if e.strip()}
         return 'admin' if email.lower() in allowed else 'user'
 
+    def _role_untuk(self, user_doc: Dict[str, Any], email: str) -> str:
+        """Peran yang ditetapkan dari Master Admin dikunci; selain itu ikut ADMIN_EMAILS."""
+        if user_doc.get("peran_dari_master") and user_doc.get("role") in ("user", "admin"):
+            return user_doc["role"]
+        return self._determine_role(email)
+
     async def create_or_update_user_from_google(self, google_data: Dict[str, Any]) -> User:
         """
         Create or update user from Google OAuth data
@@ -275,6 +285,9 @@ class AuthService:
             {"_id": 0}
         )
         
+        if existing_user and existing_user.get("nonaktif"):
+            raise HTTPException(status_code=403, detail="Akun ini dinonaktifkan oleh pengelola.")
+
         if existing_user:
             # Update user data (role ikut dievaluasi ulang tiap login -- kalau
             # emailnya baru ditambahkan/dihapus dari ADMIN_EMAILS, statusnya
@@ -283,7 +296,7 @@ class AuthService:
                 "name": google_data.get("name", existing_user.get("name")),
                 "picture": google_data.get("picture"),
                 "google_id": google_data.get("google_id"),
-                "role": self._determine_role(email),
+                "role": self._role_untuk(existing_user, email),
                 "last_login": now
             }
             
@@ -397,6 +410,9 @@ class AuthService:
         
         if not user_doc:
             return None
+
+        if user_doc.get("nonaktif"):
+            raise HTTPException(status_code=403, detail="Akun ini dinonaktifkan oleh pengelola.")
         
         # Check if user has password (might be Google-only user)
         if not user_doc.get("password"):
@@ -422,7 +438,7 @@ class AuthService:
         # Update last login + evaluasi ulang role (konsisten dgn perilaku
         # create_or_update_user_from_google -- kalau ADMIN_EMAILS berubah,
         # status admin ikut menyesuaikan di login berikutnya)
-        new_role = self._determine_role(login_data.email)
+        new_role = self._role_untuk(user_doc, login_data.email)
         await self.db.users.update_one(
             {"email": login_data.email},
             {"$set": {"last_login": datetime.now(timezone.utc), "role": new_role}}

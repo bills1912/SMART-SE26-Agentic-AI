@@ -53,7 +53,7 @@ ai_analyzer = None
 report_generator = ReportGenerator()
 
 # --- 5. SETUP APLIKASI FASTAPI ---
-app = FastAPI(title="AI Policy & Insight Generator", version="1.0.0")
+app = FastAPI(title="AI Policy & Insight Generator", version="1.1.0")
 
 # ============================================
 # CRITICAL FIX: ADD CORS MIDDLEWARE FIRST (BEFORE ANYTHING ELSE)
@@ -219,7 +219,8 @@ async def root():
 
 @api_router.get("/")
 async def api_root():
-    return {"message": "API is running", "version": "1.0.0"}
+    from master_api import VERSI
+    return {"message": "API is running", "version": VERSI}
 
 @api_router.get("/health")
 async def health_check():
@@ -883,6 +884,11 @@ except ImportError as e:
         )
 except Exception as e:
     logger.error(f"✗ Error registering auth routes: {e}")
+
+# --- 10b. MASTER ADMIN (pemantauan + manajemen dari bills1912/master-admin-apps) ---
+# Harus sebelum rute catch-all SPA di bawah, supaya /api/master/* tidak tertelan.
+from master_api import pasang_master_admin, VERSI as VERSI_BACKEND
+pasang_master_admin(app, lambda: policy_db.db if policy_db else None, lambda: ai_analyzer)
 
 # --- 11. EXCEPTION HANDLERS ---
 @app.exception_handler(404)
