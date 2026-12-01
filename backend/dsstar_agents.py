@@ -40,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 from motor.motor_asyncio import AsyncIOMotorDatabase
 import google.generativeai as genai
+from llm import buat_model, nama_model, penyedia
 from dotenv import load_dotenv
 
 from prompt_templates import PROMPT_TEMPLATES
@@ -251,38 +252,14 @@ class DSStarConfig:
 # LLM + CODE EXECUTION UTILITIES
 # ==============================================================================
 
-def _get_gemini_model(json_output: bool = False) -> genai.GenerativeModel:
+def _get_gemini_model(json_output: bool = False):
     """
-    Instantiate a Gemini model exactly the same way ai_analyzer.py does:
-      1. Read API key and model name fresh from os.environ every time.
-      2. Call genai.configure() with the key.
-      3. Return a GenerativeModel instance ready for .generate_content().
-
-    Reading from os.environ on every call (instead of caching at import time)
-    ensures the value set by server.py's load_dotenv() is always used.
-
-    CATATAN: sempat dicoba migrasi ke SDK 'google-genai' (penerus resmi yang
-    tidak deprecated), tapi ternyata SDK itu tidak bisa dipakai untuk model
-    eksperimental yang dipakai di sini (mis. 'gemini-2.0-flash-exp') --
-    konsisten dengan catatan di _call_llm() di bawah soal v1beta vs v1
-    stable. Jadi kembali memakai 'google-generativeai' (meski sudah
-    berstatus deprecated dari Google) sampai model production yang stabil
-    dipakai, atau google-genai menambah dukungan model eksperimental.
+    Kembalikan model LLM sesuai penyedia aktif (lihat llm.py):
+    Claude (ANTHROPIC_API_KEY / LLM_PROVIDER=anthropic) atau Gemini (GEMINI_API_KEY).
+    Nama fungsi dipertahankan agar pemanggil lama tidak berubah.
+    Dibaca ulang dari os.environ setiap panggilan agar perubahan variabel langsung berlaku.
     """
-    api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
-    if not api_key:
-        raise ValueError("No GEMINI_API_KEY or GOOGLE_API_KEY found in environment")
-
-    model_name = os.environ.get('LLM_MODEL', 'gemini-2.0-flash-exp')
-
-    genai.configure(api_key=api_key)
-
-    if json_output:
-        return genai.GenerativeModel(
-            model_name=model_name,
-            generation_config={"response_mime_type": "application/json"}
-        )
-    return genai.GenerativeModel(model_name)
+    return buat_model(json_output=json_output)
 
 
 async def _call_llm(prompt: str, model_name: str = None, json_output: bool = False) -> str:
@@ -298,8 +275,8 @@ async def _call_llm(prompt: str, model_name: str = None, json_output: bool = Fal
     experimental model names with a 404 error.
     """
     model = _get_gemini_model(json_output=json_output)
-    effective_model = os.environ.get('LLM_MODEL', 'gemini-2.0-flash-exp')
-    logger.info(f"[LLM] Calling model: {effective_model}")
+    effective_model = nama_model()
+    logger.info(f"[LLM] Calling {penyedia()} model: {effective_model}")
 
     response = model.generate_content(prompt)
 

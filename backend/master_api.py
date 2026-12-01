@@ -505,9 +505,11 @@ def buat_router(ambil_db: Callable, ambil_analis: Callable) -> APIRouter:
         analis = ambil_analis()
         kesehatan.append({"nama": "Mesin analisis AI", "status": "baik" if analis else "gangguan",
                           "keterangan": "Siap" if analis else "Belum terinisialisasi — chat analisis tidak akan berjalan"})
-        kunci_llm = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("EMERGENT_LLM_KEY"))
+        from llm import penyedia as llm_penyedia, nama_model as llm_model, siap as llm_siap
+        kunci_llm = llm_siap()
         kesehatan.append({"nama": "Kunci model bahasa (LLM)", "status": "baik" if kunci_llm else "gangguan",
-                          "keterangan": (os.environ.get("LLM_MODEL") or "terpasang") if kunci_llm else "GEMINI_API_KEY belum diatur"})
+                          "keterangan": f"{'Claude' if llm_penyedia() == 'anthropic' else 'Gemini'} · {llm_model()}" if kunci_llm
+                          else ("ANTHROPIC_API_KEY belum diatur" if llm_penyedia() == "anthropic" else "GEMINI_API_KEY belum diatur")})
         google = bool(os.environ.get("GOOGLE_CLIENT_ID"))
         kesehatan.append({"nama": "Masuk dengan Google", "status": "baik" if google else "gangguan",
                           "keterangan": "Terkonfigurasi" if google else "GOOGLE_CLIENT_ID belum diatur"})

@@ -1,4 +1,5 @@
 import google.generativeai as genai
+from llm import buat_model, nama_model
 import os
 import json
 from typing import Dict, Any, List, Optional
@@ -28,10 +29,8 @@ class InsightGenerationAgent:
     """
 
     def __init__(self):
-        self.api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
-        if self.api_key:
-            genai.configure(api_key=self.api_key)
-        self.model_name = os.environ.get('LLM_MODEL', 'gemini-2.0-flash-exp')
+        self.api_key = os.environ.get('ANTHROPIC_API_KEY') or os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
+        self.model_name = nama_model()
 
     async def generate_insights(
         self,
@@ -93,11 +92,7 @@ Format output JSON:
 }}"""
 
         try:
-            model = genai.GenerativeModel(
-                model_name=self.model_name,
-                system_instruction=system_prompt,
-                generation_config={"response_mime_type": "application/json"}
-            )
+            model = buat_model(system_instruction=system_prompt, json_output=True)
 
             response = await model.generate_content_async(context)
             result = json.loads(response.text)

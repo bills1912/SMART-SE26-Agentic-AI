@@ -3,6 +3,7 @@ import logging
 from typing import Dict, Any, Optional, List
 from motor.motor_asyncio import AsyncIOMotorDatabase
 import google.generativeai as genai
+from llm import buat_model, nama_model, penyedia, siap as llm_siap
 from data_agent import DataRetrievalAgent, AnalysisAgent, KBLI_SHORT_NAMES, KBLI_MAPPING
 from visualization_agent import VisualizationAgent
 from insight_agent import InsightGenerationAgent
@@ -28,14 +29,11 @@ class PolicyAIAnalyzer:
         self.db = db
         
         # Initialize Gemini
-        api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
-        if api_key:
-            genai.configure(api_key=api_key)
-            model_name = os.environ.get('LLM_MODEL', 'gemini-2.0-flash-exp')
-            self.model = genai.GenerativeModel(model_name)
-            logger.info(f"Gemini initialized with model: {model_name}")
+        if llm_siap():
+            self.model = buat_model()
+            logger.info(f"LLM initialized: {penyedia()} / {nama_model()}")
         else:
-            logger.warning("No Gemini API key found")
+            logger.warning("No LLM API key found (ANTHROPIC_API_KEY / GEMINI_API_KEY)")
             self.model = None
         
         # Initialize agents

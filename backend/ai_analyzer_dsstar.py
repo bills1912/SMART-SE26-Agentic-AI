@@ -30,6 +30,7 @@ import logging
 from typing import Dict, Any, Optional
 from motor.motor_asyncio import AsyncIOMotorDatabase
 import google.generativeai as genai
+from llm import buat_model, nama_model, penyedia, siap as llm_siap
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -66,14 +67,12 @@ class PolicyAIAnalyzer:
         # tidak mendukung model eksperimental yang dipakai app ini -- lihat
         # catatan lengkap di dsstar_agents.py::_get_gemini_model(). Jadi
         # tetap memakai 'google-generativeai' untuk saat ini.
-        api_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
-        if api_key:
-            genai.configure(api_key=api_key)
-            model_name = os.environ.get('LLM_MODEL', 'gemini-2.5-flash')
-            self.model = genai.GenerativeModel(model_name)
-            logger.info(f"[PolicyAIAnalyzer] Gemini ready: {model_name}")
+        # Penyedia LLM (Claude atau Gemini) dipilih di llm.py dari variabel lingkungan.
+        if llm_siap():
+            self.model = buat_model()
+            logger.info(f"[PolicyAIAnalyzer] LLM ready: {penyedia()} / {nama_model()}")
         else:
-            logger.warning("[PolicyAIAnalyzer] No Gemini API key found")
+            logger.warning("[PolicyAIAnalyzer] No LLM API key found (ANTHROPIC_API_KEY / GEMINI_API_KEY)")
             self.model = None
 
         # DS-STAR orchestrator — handles the full pipeline
