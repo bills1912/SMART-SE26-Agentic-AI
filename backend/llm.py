@@ -91,7 +91,7 @@ def _ke_teks(prompt: Any) -> str:
 
 
 class _ModelClaude:
-    def __init__(self, system_instruction: Optional[str] = None, json_output: bool = False):
+    def __init__(self, system_instruction: Optional[str] = None, json_output: bool = False, max_tokens: Optional[int] = None):
         import anthropic  # diimpor di sini agar mode Gemini tidak butuh paket ini
 
         kunci = os.environ.get("ANTHROPIC_API_KEY")
@@ -103,7 +103,7 @@ class _ModelClaude:
         self.json_output = json_output
         bagian = [s for s in (system_instruction, INSTRUKSI_JSON if json_output else None) if s]
         self.system = "\n\n".join(bagian) or None
-        self.max_tokens = int(os.environ.get("ANTHROPIC_MAX_TOKENS", "8192"))
+        self.max_tokens = max_tokens or int(os.environ.get("ANTHROPIC_MAX_TOKENS", "8192"))
 
     def _argumen(self, prompt: Any) -> dict:
         a = {"model": self.model, "max_tokens": self.max_tokens,
@@ -125,10 +125,11 @@ class _ModelClaude:
         return self._olah(await self._async.messages.create(**self._argumen(prompt)))
 
 
-def buat_model(system_instruction: Optional[str] = None, json_output: bool = False, model_name: Optional[str] = None):
+def buat_model(system_instruction: Optional[str] = None, json_output: bool = False, model_name: Optional[str] = None,
+               max_tokens: Optional[int] = None):
     """Kembalikan model siap pakai sesuai LLM_PROVIDER (antarmuka seperti GenerativeModel)."""
     if penyedia() == "anthropic":
-        return _ModelClaude(system_instruction=system_instruction, json_output=json_output)
+        return _ModelClaude(system_instruction=system_instruction, json_output=json_output, max_tokens=max_tokens)
 
     import google.generativeai as genai
 
@@ -139,6 +140,11 @@ def buat_model(system_instruction: Optional[str] = None, json_output: bool = Fal
     argumen: dict = {"model_name": model_name or nama_model()}
     if system_instruction:
         argumen["system_instruction"] = system_instruction
+    konfigurasi: dict = {}
     if json_output:
-        argumen["generation_config"] = {"response_mime_type": "application/json"}
+        konfigurasi["response_mime_type"] = "application/json"
+    if max_tokens:
+        konfigurasi["max_output_tokens"] = max_tokens
+    if konfigurasi:
+        argumen["generation_config"] = konfigurasi
     return genai.GenerativeModel(**argumen)

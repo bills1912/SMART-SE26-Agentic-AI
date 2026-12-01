@@ -360,6 +360,61 @@ async def get_paluta_desa_detail(request: Request, kecamatan: str):
 # CHAT ENDPOINTS - NOW WITH USER AUTHENTICATION
 # ============================================
 
+# --- NARASI CHART: interpretasi singkat 1 panggilan model (bukan pipeline DS-STAR penuh) ---
+class NarasiChartRequest(BaseModel):
+    judul: str = ""
+    tipe: str = ""
+    ringkasan: str
+    konteks: Optional[str] = None
+
+
+SISTEM_NARASI = """Kamu analis data Sensus Ekonomi Indonesia (BPS).
+Tulis interpretasi singkat dari data chart yang diberikan.
+Aturan:
+- 2-3 kalimat saja, Bahasa Indonesia yang mudah dipahami orang awam.
+- Mulai langsung dengan temuan utama (jangan awali dengan "Chart ini" atau "Berdasarkan data").
+- Wajib menyebut angka, persentase, atau nama kategori spesifik dari data.
+- Sertakan satu hal yang perlu diperhatikan atau implikasi singkat.
+- Teks polos tanpa judul, poin, tanda bintang, atau format apa pun."""
+
+
+@api_router.post("/chart-narrative")
+async def chart_narrative(body: NarasiChartRequest, http_request: Request):
+    """Interpretasi chart untuk aplikasi seluler. Satu panggilan model, tidak membuat sesi chat."""
+    import re
+    from llm import buat_model, siap as llm_siap
+
+    current_user = await get_current_user_from_request(http_request)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Silakan masuk terlebih dahulu.")
+    if not llm_siap():
+        raise HTTPException(status_code=503, detail="Model bahasa belum dikonfigurasi.")
+    ringkasan = (body.ringkasan or "").strip()[:6000]
+    if len(ringkasan) < 5:
+        raise HTTPException(status_code=400, detail="Data chart kosong.")
+
+    prompt = f"Judul chart: {body.judul[:300]}\nTipe: {body.tipe[:40]}\n\nData chart:\n{ringkasan}"
+    if body.konteks:
+        prompt += f"\n\nKonteks analisis sebelumnya (singkat):\n{body.konteks[:1500]}"
+    prompt += "\n\nTulis interpretasinya sekarang."
+
+    try:
+        model = buat_model(system_instruction=SISTEM_NARASI, max_tokens=500)
+        hasil = await asyncio.wait_for(asyncio.to_thread(model.generate_content, prompt), timeout=90)
+        teks = (hasil.text or "").strip()
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Model terlalu lama merespons. Coba lagi.")
+    except Exception as e:
+        logger.error(f"[chart-narrative] gagal: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=502, detail="Model gagal membuat interpretasi. Coba lagi.")
+
+    teks = re.sub(r"[*_#`]+", "", teks)
+    teks = re.sub(r"\s+", " ", teks).strip().strip('"').strip()
+    if not teks:
+        raise HTTPException(status_code=502, detail="Model tidak memberi jawaban. Coba lagi.")
+    return {"narrative": teks}
+
+
 @api_router.post("/chat", response_model=PolicyAnalysisResponse)
 async def analyze_policy(
     request: PolicyAnalysisRequest, 

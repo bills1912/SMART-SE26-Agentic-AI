@@ -47,6 +47,7 @@ FITUR = [
     ("/api/auth/register", "daftar", "Pendaftaran akun", 3000),
     ("/api/auth/change-password", "ganti-sandi", "Ganti kata sandi", 3000),
     ("/api/auth", "akun", "Akun & sesi", 2000),
+    ("/api/chart-narrative", "narasi", "Interpretasi chart", 20000),
     ("/api/chat/export", "ekspor-chat", "Ekspor percakapan", 5000),
     ("/api/chat", "chat", "Chat analisis AI", 45000),
     ("/api/sessions", "riwayat", "Riwayat percakapan", 2000),
