@@ -33,7 +33,7 @@ from starlette.middleware import Middleware
 
 logger = logging.getLogger("master_api")
 
-VERSI = "1.1.0"
+VERSI = "1.2.0"
 KOMIT = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7] or None
 RAHASIA = (os.environ.get("MASTER_API_SECRET") or "").strip()
 
@@ -389,7 +389,7 @@ def buat_router(ambil_db: Callable, ambil_analis: Callable) -> APIRouter:
             "logo": "/logo.png",
             "caraBuatPengguna": "sandi", "multiSatker": False, "jenis": "seluler",
             "isianAkun": {"label": "Email", "bantuan": "Email untuk masuk di aplikasi. Akun Google dengan email yang sama otomatis terhubung.", "jenis": "email"},
-            "fitur": ["statistik", "pantauan", "log-masuk", "sesi", "pengaturan", "riwayat"],
+            "fitur": ["statistik", "pantauan", "log-masuk", "sesi", "pengaturan", "riwayat", "hapus-pengguna"],
         }
 
     async def _aktif_sejak(d, sejak: datetime) -> int:
@@ -627,6 +627,22 @@ def buat_router(ambil_db: Callable, ambil_analis: Callable) -> APIRouter:
         if catatan:
             await riwayat("ubah_pengguna", f"{u.get('email')}: {', '.join(catatan)}")
         return {"ok": True, "passwordSementara": sandi}
+
+    @r.post("/pengguna/{uid}/hapus")
+    async def hapus_pengguna(uid: str, request: Request):
+        """Hapus akun permanen beserta sesi dan riwayat chat-nya. Wajib konfirmasi email."""
+        b = await periksa(request)
+        d = db()
+        u = await d.users.find_one({"user_id": uid})
+        if not u:
+            raise HTTPException(404, "Pengguna tidak ditemukan.")
+        if str(b.get("konfirmasi", "")).strip().lower() != str(u.get("email", "")).lower():
+            raise HTTPException(400, "Konfirmasi email tidak cocok.")
+        await d.user_sessions.delete_many({"user_id": uid})
+        chat = await d.chat_sessions.delete_many({"user_id": uid})
+        await d.users.delete_many({"user_id": uid})
+        await riwayat("hapus_pengguna", f"{u.get('email')} ({chat.deleted_count} percakapan ikut dihapus)")
+        return {"ok": True}
 
     # ---------------- Pengaturan ----------------
     @r.get("/pengaturan")
