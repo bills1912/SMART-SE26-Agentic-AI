@@ -33,7 +33,7 @@ from starlette.middleware import Middleware
 
 logger = logging.getLogger("master_api")
 
-VERSI = "1.2.0"
+VERSI = "1.3.0"
 KOMIT = (os.environ.get("RAILWAY_GIT_COMMIT_SHA") or "")[:7] or None
 RAHASIA = (os.environ.get("MASTER_API_SECRET") or "").strip()
 
@@ -213,6 +213,63 @@ class Pengaturan:
 
 pengaturan = Pengaturan()
 
+# --------------------------------------------------------------------------------------------
+# Kendali fitur dari Master Admin: aktif/nonaktif per peran (user/admin) atau per pengguna.
+# Ditegakkan di middleware (403 kode FITUR_NONAKTIF); aplikasi seluler membaca /api/fitur-saya untuk menyembunyikan menu.
+# --------------------------------------------------------------------------------------------
+from kendali_fitur import Kendali  # noqa: E402
+
+KATALOG_FITUR = [
+    {"grup": "Analisis", "kode": "chat", "nama": "Chat analisis AI", "keterangan": "Bertanya dan menganalisis data lewat chat.",
+     "rute": [("POST", r"^/api/chat/?$")]},
+    {"grup": "Analisis", "kode": "narasi", "nama": "Interpretasi chart otomatis", "rute": [("*", r"^/api/chart-narrative")]},
+    {"grup": "Analisis", "kode": "dasbor", "nama": "Dasbor & grafik", "rute": [("*", r"^/api/analytics")]},
+    {"grup": "Data", "kode": "paluta", "nama": "Data agregat Paluta", "rute": [("*", r"^/api/paluta")]},
+    {"grup": "Data", "kode": "cari_data", "nama": "Pencarian data", "rute": [("*", r"^/api/data/")]},
+    {"grup": "Hasil", "kode": "laporan", "nama": "Unduh laporan (PDF/Word/Excel)", "rute": [("*", r"^/api/report")]},
+    {"grup": "Hasil", "kode": "ekspor_chat", "nama": "Ekspor percakapan", "rute": [("*", r"^/api/chat/export")]},
+    {"grup": "Hasil", "kode": "riwayat", "nama": "Riwayat percakapan", "keterangan": "Melihat & menghapus percakapan lama.",
+     "rute": [("*", r"^/api/sessions")]},
+]
+kendali = Kendali(KATALOG_FITUR, ["peran", "pengguna"])
+_kendali_dimuat = {"t": 0.0}
+
+
+async def muat_kendali(db, paksa=False):
+    if db is None or (not paksa and time.time() - _kendali_dimuat["t"] < 20):
+        return
+    try:
+        d = await db.master_pengaturan.find_one({"_id": "kendali_fitur"}) or {}
+        kendali.aturan = d.get("aturan") or {}
+        _kendali_dimuat["t"] = time.time()
+    except Exception:
+        pass
+
+
+# token sesi -> (user_id, role, waktu) agar middleware tidak membaca database tiap permintaan
+_pemilik_token: dict = {}
+
+
+async def pemilik_token(db, token: str):
+    if not token or db is None:
+        return None
+    kunci = _sha(token.encode())[:24]
+    x = _pemilik_token.get(kunci)
+    if x and time.time() - x[2] < 60:
+        return x
+    try:
+        s = await db.user_sessions.find_one({"session_token": token}, {"user_id": 1, "expires_at": 1})
+        if not s:
+            return None
+        u = await db.users.find_one({"user_id": s["user_id"]}, {"role": 1})
+        x = (s["user_id"], (u or {}).get("role", "user"), time.time())
+        if len(_pemilik_token) > 5000:
+            _pemilik_token.clear()
+        _pemilik_token[kunci] = x
+        return x
+    except Exception:
+        return None
+
 # path yang tetap jalan saat pemeliharaan
 BEBAS_PEMELIHARAAN = ("/api/master", "/api/health", "/api/auth/me", "/api/auth/logout", "/api/auth/google/status")
 PATH_MASUK = {"/api/auth/login": "email", "/api/auth/register": "daftar", "/api/auth/google/mobile": "google"}
@@ -267,6 +324,16 @@ class PemantauMiddleware:
             if not p["chat_aktif"] and path == "/api/chat" and metode == "POST":
                 pemantau.catat(path, metode, 423, 0, platform, versi_klien)
                 return await _kirim_json(send, 503, {"detail": "Fitur chat analisis sedang dimatikan sementara oleh pengelola."})
+
+        # kendali fitur dari Master Admin (per peran / pengguna)
+        if db is not None and kendali.fitur_rute(metode, path):
+            await muat_kendali(db)
+            pemilik = await pemilik_token(db, token)
+            if pemilik:
+                tolak = kendali.periksa(metode, path, {"peran": pemilik[1], "penggunaId": pemilik[0]})
+                if tolak:
+                    pemantau.catat(path, metode, 403, 0, platform, versi_klien)
+                    return await _kirim_json(send, 403, tolak)
 
         # tangkap body kecil untuk catatan masuk (hanya email, bukan sandi)
         jenis_masuk = PATH_MASUK.get(path) if metode == "POST" else None
@@ -389,7 +456,7 @@ def buat_router(ambil_db: Callable, ambil_analis: Callable) -> APIRouter:
             "logo": "/logo.png",
             "caraBuatPengguna": "sandi", "multiSatker": False, "jenis": "seluler",
             "isianAkun": {"label": "Email", "bantuan": "Email untuk masuk di aplikasi. Akun Google dengan email yang sama otomatis terhubung.", "jenis": "email"},
-            "fitur": ["statistik", "pantauan", "log-masuk", "sesi", "pengaturan", "riwayat", "hapus-pengguna"],
+            "fitur": ["statistik", "pantauan", "log-masuk", "sesi", "pengaturan", "riwayat", "hapus-pengguna", "kendali-fitur"],
         }
 
     async def _aktif_sejak(d, sejak: datetime) -> int:
@@ -687,6 +754,37 @@ def buat_router(ambil_db: Callable, ambil_analis: Callable) -> APIRouter:
         await riwayat("ubah_pengaturan", ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in n.items())[:300])
         return {"ok": True}
 
+    # ---------------- Kendali fitur ----------------
+    @r.get("/kendali-fitur")
+    async def ambil_kendali(request: Request):
+        await periksa(request)
+        d = db()
+        await muat_kendali(d, paksa=True)
+        hasil = kendali.untuk_master([{"kode": "user", "nama": "Pengguna"}, {"kode": "admin", "nama": "Admin"}])
+        ids = list({p["penggunaId"] for f in hasil["fitur"] for p in f["pengecualian"] if p.get("penggunaId") is not None})
+        if ids:
+            nama = {u["user_id"]: f'{u.get("name") or u.get("email")} ({u.get("email")})'
+                    for u in await d.users.find({"user_id": {"$in": ids}}, {"user_id": 1, "name": 1, "email": 1}).to_list(None)}
+            for f in hasil["fitur"]:
+                f["pengecualian"] = [{**p, "label": nama.get(p.get("penggunaId"), p.get("label"))} for p in f["pengecualian"]]
+        hasil["catatan"] = "Berlaku untuk aplikasi seluler & web. Masuk, akun, dan status kesehatan selalu aktif."
+        return hasil
+
+    @r.patch("/kendali-fitur")
+    async def ubah_kendali(request: Request):
+        b = await periksa(request)
+        d = db()
+        await muat_kendali(d, paksa=True)
+        try:
+            baru = kendali.validasi(b, ["user", "admin"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        aturan = {**kendali.aturan, b["kode"]: baru}
+        await d.master_pengaturan.update_one({"_id": "kendali_fitur"}, {"$set": {"aturan": aturan}}, upsert=True)
+        await muat_kendali(d, paksa=True)
+        await riwayat("ubah_kendali_fitur", f'{b["kode"]}: {"aktif" if baru["aktif"] else "nonaktif"} untuk semua, {len(baru["pengecualian"])} pengecualian')
+        return {"ok": True}
+
     # ---------------- Catatan masuk, sesi, riwayat ----------------
     @r.get("/log-masuk")
     async def log_masuk(request: Request, batas: int = 150):
@@ -745,6 +843,18 @@ def pasang_master_admin(app, ambil_db: Callable, ambil_analis: Callable):
     # pemeliharaan tetap membawa header CORS untuk versi web.
     app.user_middleware.append(Middleware(PemantauMiddleware, ambil_db=ambil_db))
     app.include_router(buat_router(ambil_db, ambil_analis))
+
+    @app.get("/api/fitur-saya", include_in_schema=False)
+    async def fitur_saya(request: Request):
+        """Fitur yang dimatikan dari Master Admin untuk akun ini (aplikasi menyembunyikan menunya)."""
+        auth = request.headers.get("authorization", "")
+        token = auth[7:].strip() if auth.startswith("Bearer ") else (request.cookies.get("session_token") or "")
+        d = ambil_db()
+        await muat_kendali(d)
+        pemilik = await pemilik_token(d, token)
+        if not pemilik:
+            return {"fiturNonaktif": [], "masuk": False}
+        return {"fiturNonaktif": kendali.nonaktif({"peran": pemilik[1], "penggunaId": pemilik[0]}), "masuk": True}
 
     from fastapi.responses import FileResponse
     from pathlib import Path
